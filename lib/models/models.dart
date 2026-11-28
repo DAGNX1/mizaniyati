@@ -1,0 +1,196 @@
+class Txn {
+  final int? id;
+  final String title;
+  final double amount;
+  final String type; // 'expense' | 'income' | 'transfer'
+  final String category;
+  final DateTime date;
+  final String note;
+  final String source; // 'manual' | 'sms'
+  final String? smsKey;
+
+  const Txn({
+    this.id,
+    required this.title,
+    required this.amount,
+    required this.type,
+    required this.category,
+    required this.date,
+    this.note = '',
+    this.source = 'manual',
+    this.smsKey,
+  });
+
+  bool get isExpense => type == 'expense';
+  bool get isTransfer => type == 'transfer';
+
+  Map<String, Object?> toMap() => {
+        'id': id,
+        'title': title,
+        'amount': amount,
+        'type': type,
+        'category': category,
+        'date': date.millisecondsSinceEpoch,
+        'note': note,
+        'source': source,
+        'sms_key': smsKey,
+      };
+
+  factory Txn.fromMap(Map<String, Object?> m) => Txn(
+        id: m['id'] as int?,
+        title: (m['title'] as String?) ?? '',
+        amount: (m['amount'] as num?)?.toDouble() ?? 0,
+        type: (m['type'] as String?) ?? 'expense',
+        category: (m['category'] as String?) ?? 'أخرى',
+        date: DateTime.fromMillisecondsSinceEpoch((m['date'] as int?) ?? 0),
+        note: (m['note'] as String?) ?? '',
+        source: (m['source'] as String?) ?? 'manual',
+        smsKey: m['sms_key'] as String?,
+      );
+
+  Txn copyWith({
+    int? id,
+    String? title,
+    double? amount,
+    String? type,
+    String? category,
+    DateTime? date,
+    String? note,
+    String? source,
+    String? smsKey,
+  }) =>
+      Txn(
+        id: id ?? this.id,
+        title: title ?? this.title,
+        amount: amount ?? this.amount,
+        type: type ?? this.type,
+        category: category ?? this.category,
+        date: date ?? this.date,
+        note: note ?? this.note,
+        source: source ?? this.source,
+        smsKey: smsKey ?? this.smsKey,
+      );
+}
+
+class Installment {
+  final int? id;
+  final String name;
+  final double totalAmount;
+  final double monthlyAmount;
+  final int months;
+  final DateTime startDate; // first of the first month
+  final String keyword; // optional SMS matching keyword
+
+  const Installment({
+    this.id,
+    required this.name,
+    required this.totalAmount,
+    required this.monthlyAmount,
+    required this.months,
+    required this.startDate,
+    this.keyword = '',
+  });
+
+  Map<String, Object?> toMap() => {
+        'id': id,
+        'name': name,
+        'total_amount': totalAmount,
+        'monthly_amount': monthlyAmount,
+        'months': months,
+        'start_date': startDate.millisecondsSinceEpoch,
+        'keyword': keyword,
+      };
+
+  factory Installment.fromMap(Map<String, Object?> m) => Installment(
+        id: m['id'] as int?,
+        name: (m['name'] as String?) ?? '',
+        totalAmount: (m['total_amount'] as num?)?.toDouble() ?? 0,
+        monthlyAmount: (m['monthly_amount'] as num?)?.toDouble() ?? 0,
+        months: (m['months'] as int?) ?? 0,
+        startDate: DateTime.fromMillisecondsSinceEpoch((m['start_date'] as int?) ?? 0),
+        keyword: (m['keyword'] as String?) ?? '',
+      );
+
+  /// Month keys "yyyy-MM" covered by this installment plan.
+  List<String> monthKeys() {
+    final out = <String>[];
+    for (var i = 0; i < months; i++) {
+      final d = DateTime(startDate.year, startDate.month + i, 1);
+      out.add(monthKeyOf(d));
+    }
+    return out;
+  }
+}
+
+String monthKeyOf(DateTime d) =>
+    '${d.year}-${d.month.toString().padLeft(2, '0')}';
+
+class InstallmentPayment {
+  final int? id;
+  final int installmentId;
+  final String month; // yyyy-MM
+  final double amount;
+  final String source; // 'manual' | 'sms'
+  final String? smsKey;
+  final DateTime paidAt;
+
+  const InstallmentPayment({
+    this.id,
+    required this.installmentId,
+    required this.month,
+    required this.amount,
+    this.source = 'manual',
+    this.smsKey,
+    required this.paidAt,
+  });
+
+  Map<String, Object?> toMap() => {
+        'id': id,
+        'installment_id': installmentId,
+        'month': month,
+        'amount': amount,
+        'source': source,
+        'sms_key': smsKey,
+        'paid_at': paidAt.millisecondsSinceEpoch,
+      };
+
+  factory InstallmentPayment.fromMap(Map<String, Object?> m) =>
+      InstallmentPayment(
+        id: m['id'] as int?,
+        installmentId: (m['installment_id'] as int?) ?? 0,
+        month: (m['month'] as String?) ?? '',
+        amount: (m['amount'] as num?)?.toDouble() ?? 0,
+        source: (m['source'] as String?) ?? 'manual',
+        smsKey: m['sms_key'] as String?,
+        paidAt: DateTime.fromMillisecondsSinceEpoch((m['paid_at'] as int?) ?? 0),
+      );
+}
+
+const kExpenseCategories = [
+  'بنزين',
+  'مطاعم وكافيهات',
+  'بقالة',
+  'مواصلات',
+  'تسوق',
+  'فواتير',
+  'سكن',
+  'صحة',
+  'ترفيه',
+  'تعليم',
+  'أقساط',
+  'تحويلات',
+  'تحويلات دولية',
+  'نقد',
+  'رسوم',
+  'أخرى',
+];
+
+const kTransferCategories = ['بين حساباتي'];
+
+const kIncomeCategories = [
+  'راتب',
+  'حوالة',
+  'استرجاع',
+  'مكافأة',
+  'أخرى',
+];
