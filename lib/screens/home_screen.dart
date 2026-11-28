@@ -5,8 +5,8 @@ import '../theme.dart';
 import '../utils.dart';
 import '../widgets/common.dart';
 import 'add_txn_sheet.dart';
+import 'all_money_screen.dart';
 import 'more_screens.dart';
-import 'trash_screens.dart';
 
 class HomeScreen extends StatelessWidget {
   final void Function(int tab) onNavigate;
@@ -54,13 +54,14 @@ class HomeScreen extends StatelessWidget {
               const SizedBox(height: 12),
             ],
             _BalanceCard(
-              balance: AppState.I.totalBalance,
+              balance: AppState.I.availableBalance,
               income: income,
               expense: expense,
               month: monthName(now.month),
+              hidden: AppState.I.hideBalance,
+              onToggleHidden: () =>
+                  AppState.I.setHideBalance(!AppState.I.hideBalance),
             ),
-            const SizedBox(height: 8),
-            const BalanceAdjustBanner(),
             const SizedBox(height: 20),
             Row(
               children: [
@@ -84,6 +85,14 @@ class HomeScreen extends StatelessWidget {
                   label: 'الرسائل',
                   color: AppColors.primary,
                   onTap: () => onNavigate(4),
+                ),
+                const SizedBox(width: 10),
+                _QuickAction(
+                  icon: Icons.account_balance_wallet_rounded,
+                  label: 'كل فلوسي',
+                  color: const Color(0xFF7C3AED),
+                  onTap: () => Navigator.of(context).push(MaterialPageRoute(
+                      builder: (_) => const AllMoneyScreen())),
                 ),
               ],
             ),
@@ -119,7 +128,9 @@ class HomeScreen extends StatelessWidget {
                       for (final t in recent)
                         TxnTile(
                           txn: t,
-                          onTap: () => openTxnSheet(context, existing: t),
+                          onTap: (t.isAdjustment || t.isGoalMove)
+                              ? null
+                              : () => openTxnSheet(context, existing: t),
                         ),
                     ],
                   ),
@@ -137,12 +148,16 @@ class _BalanceCard extends StatelessWidget {
   final double income;
   final double expense;
   final String month;
+  final bool hidden;
+  final VoidCallback onToggleHidden;
 
   const _BalanceCard({
     required this.balance,
     required this.income,
     required this.expense,
     required this.month,
+    required this.hidden,
+    required this.onToggleHidden,
   });
 
   @override
@@ -167,16 +182,49 @@ class _BalanceCard extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Text('الرصيد الحالي',
+          const Text('الرصيد المتاح',
               style: TextStyle(color: Colors.white70, fontSize: 14)),
           const SizedBox(height: 6),
-          Text(
-            money(balance),
-            style: const TextStyle(
-              color: Colors.white,
-              fontSize: 36,
-              fontWeight: FontWeight.w700,
-            ),
+          Row(
+            children: [
+              Expanded(
+                child: Row(
+                  textDirection: TextDirection.rtl,
+                  crossAxisAlignment: CrossAxisAlignment.baseline,
+                  textBaseline: TextBaseline.alphabetic,
+                  children: [
+                    Flexible(
+                      child: Text(
+                        hidden ? '••••' : money(balance),
+                        textDirection: TextDirection.ltr,
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 36,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                    if (!hidden) ...[
+                      const SizedBox(width: 6),
+                      Text(
+                        curLabel(),
+                        style: const TextStyle(
+                            color: Colors.white70, fontSize: 16),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+              IconButton(
+                onPressed: onToggleHidden,
+                icon: Icon(
+                  hidden
+                      ? Icons.visibility_off_outlined
+                      : Icons.visibility_outlined,
+                  color: Colors.white70,
+                ),
+              ),
+            ],
           ),
           const SizedBox(height: 18),
           Container(
@@ -191,7 +239,7 @@ class _BalanceCard extends StatelessWidget {
                   child: _MiniStat(
                     icon: Icons.arrow_downward_rounded,
                     label: 'دخل $month',
-                    value: money(income),
+                    value: hidden ? '••••' : money(income),
                     color: const Color(0xFFBBF7D0),
                   ),
                 ),
@@ -203,7 +251,7 @@ class _BalanceCard extends StatelessWidget {
                   child: _MiniStat(
                     icon: Icons.arrow_upward_rounded,
                     label: 'مصروف $month',
-                    value: money(expense),
+                    value: hidden ? '••••' : money(expense),
                     color: const Color(0xFFFECACA),
                   ),
                 ),
@@ -242,6 +290,7 @@ class _MiniStat extends StatelessWidget {
             Text(label,
                 style: const TextStyle(color: Colors.white70, fontSize: 11)),
             Text(value,
+                textDirection: TextDirection.ltr,
                 style: const TextStyle(
                     color: Colors.white,
                     fontSize: 15,

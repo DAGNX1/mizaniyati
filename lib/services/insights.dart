@@ -235,7 +235,7 @@ List<Insight> buildInsights({
 
   var income = 0.0;
   for (final t in txns) {
-    if (!t.isExpense && !t.isTransfer && _mk(t.date) == cur && t.category != 'استرجاع') {
+    if (t.type == 'income' && _mk(t.date) == cur && t.category != 'استرجاع') {
       income += t.amount;
     }
   }

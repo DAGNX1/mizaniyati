@@ -134,7 +134,9 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
                           },
                           child: TxnTile(
                             txn: t,
-                            onTap: () => openTxnSheet(context, existing: t),
+                            onTap: (t.isAdjustment || t.isGoalMove)
+                                ? null
+                                : () => openTxnSheet(context, existing: t),
                           ),
                         );
                       },
@@ -173,6 +175,7 @@ class _FilterChip extends StatelessWidget {
         ),
         child: Text(
           label,
+          textDirection: TextDirection.ltr,
           style: TextStyle(
             fontSize: 12.5,
             fontWeight: FontWeight.w600,

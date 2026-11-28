@@ -8,6 +8,7 @@ class Txn {
   final String note;
   final String source; // 'manual' | 'sms'
   final String? smsKey;
+  final String? goalId; // set on goal transfers (type 'goal')
 
   const Txn({
     this.id,
@@ -19,10 +20,15 @@ class Txn {
     this.note = '',
     this.source = 'manual',
     this.smsKey,
+    this.goalId,
   });
 
   bool get isExpense => type == 'expense';
   bool get isTransfer => type == 'transfer';
+  // 'adjustment': manual balance correction, amount is signed.
+  // 'goal': money moved to (negative) or from (positive) a savings goal.
+  bool get isAdjustment => type == 'adjustment';
+  bool get isGoalMove => type == 'goal';
 
   Map<String, Object?> toMap() => {
         'id': id,
@@ -34,6 +40,7 @@ class Txn {
         'note': note,
         'source': source,
         'sms_key': smsKey,
+        'goal_id': goalId,
       };
 
   factory Txn.fromMap(Map<String, Object?> m) => Txn(
@@ -46,6 +53,7 @@ class Txn {
         note: (m['note'] as String?) ?? '',
         source: (m['source'] as String?) ?? 'manual',
         smsKey: m['sms_key'] as String?,
+        goalId: m['goal_id'] as String?,
       );
 
   Txn copyWith({
@@ -58,6 +66,7 @@ class Txn {
     String? note,
     String? source,
     String? smsKey,
+    String? goalId,
   }) =>
       Txn(
         id: id ?? this.id,
@@ -69,6 +78,7 @@ class Txn {
         note: note ?? this.note,
         source: source ?? this.source,
         smsKey: smsKey ?? this.smsKey,
+        goalId: goalId ?? this.goalId,
       );
 }
 

@@ -9,6 +9,7 @@ import '../state/app_state.dart';
 import '../theme.dart';
 import '../utils.dart';
 import '../widgets/common.dart';
+import 'all_money_screen.dart';
 import 'developer_screen.dart';
 import 'trash_screens.dart';
 
@@ -69,6 +70,12 @@ class MoreScreen extends StatelessWidget {
                 child: Column(
                   children: [
                     _tile(context,
+                        icon: Icons.account_balance_wallet_rounded,
+                        title: 'كل فلوسي',
+                        subtitle: 'المتاح + أهداف الادخار في مكان واحد',
+                        onTap: () =>
+                            _open(context, const AllMoneyScreen())),
+                    _tile(context,
                         icon: Icons.pie_chart_rounded,
                         title: 'الميزانيات الشهرية',
                         subtitle: 'حد لكل تصنيف وتنبيه قبل ما تعدّيه',
@@ -102,6 +109,12 @@ class MoreScreen extends StatelessWidget {
                         title: 'الاسم',
                         subtitle: s.userName,
                         onTap: () => _editName(context)),
+                    _tile(context,
+                        icon: Icons.tune_rounded,
+                        title: 'تعديل الرصيد',
+                        subtitle: 'صحّح الرصيد المتاح (بيظهر كعملية في القايمة)',
+                        onTap: () =>
+                            _open(context, const AdjustBalanceScreen())),
                     _tile(context,
                         icon: Icons.payments_rounded,
                         title: 'العملة',
@@ -505,13 +518,22 @@ class GoalsScreen extends StatelessWidget {
       context: context,
       builder: (ctx) => AlertDialog(
         title: Text('أضف لـ ${g.name}'),
-        content: TextField(
-            controller: c,
-            autofocus: true,
-            keyboardType:
-                const TextInputType.numberWithOptions(signed: true, decimal: true),
-            decoration: const InputDecoration(
-                hintText: 'المبلغ (اكتب - قبله للسحب)')),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+                'المتاح في الرصيد: ${money(AppState.I.availableBalance)} ${curLabel()}',
+                style: TextStyle(fontSize: 13, color: AppColors.textMuted)),
+            const SizedBox(height: 10),
+            TextField(
+                controller: c,
+                autofocus: true,
+                keyboardType: const TextInputType.numberWithOptions(
+                    signed: true, decimal: true),
+                decoration: const InputDecoration(
+                    hintText: 'المبلغ (اكتب - قبله للسحب)')),
+          ],
+        ),
         actions: [
           TextButton(
               onPressed: () => Navigator.pop(ctx, false),
@@ -524,7 +546,12 @@ class GoalsScreen extends StatelessWidget {
     );
     final v = double.tryParse(c.text.trim().replaceAll(',', ''));
     if (ok == true && v != null && v != 0) {
-      await AppState.I.contributeGoal(g.id, v);
+      final done = await AppState.I.contributeGoal(g.id, v);
+      if (!done && context.mounted) {
+        _toast(context, v > 0
+            ? 'المبلغ أكبر من المتاح في الرصيد'
+            : 'مفيش المبلغ ده جوه الهدف');
+      }
     }
   }
 
@@ -550,12 +577,11 @@ class GoalsScreen extends StatelessWidget {
               subtitle: 'دوس + وحط هدفك، والتطبيق هيشجعك كل ما تقرب منه',
             );
           }
-          final now = DateTime.now();
-          final (inc, exp) = AppState.I.monthSummary(now.year, now.month);
           return ListView(
             padding: const EdgeInsets.fromLTRB(16, 8, 16, 32),
             children: [
-              Text('صافي الشهر ده: ${money(inc - exp)} ${curLabel()}. ضيف للهدف من زرار +.',
+              Text(
+                  'المتاح في الرصيد: ${money(AppState.I.availableBalance)} ${curLabel()}. اللي تحوّله للهدف بينقص من المتاح وبيفضل ضمن كل فلوسك.',
                   style: TextStyle(color: AppColors.textMuted, fontSize: 13)),
               const SizedBox(height: 10),
               for (final g in goals)
@@ -587,7 +613,10 @@ class GoalsScreen extends StatelessWidget {
                           ClipRRect(
                             borderRadius: BorderRadius.circular(8),
                             child: LinearProgressIndicator(
-                              value: g.progress,
+                              value: g.target <= 0
+                                  ? 0
+                                  : (AppState.I.savedOf(g.id) / g.target)
+                                      .clamp(0.0, 1.0),
                               minHeight: 10,
                               color: AppColors.primary,
                               backgroundColor: AppColors.track,
@@ -595,7 +624,7 @@ class GoalsScreen extends StatelessWidget {
                           ),
                           const SizedBox(height: 8),
                           Text(
-                              '${money(g.saved)} من ${money(g.target)} ${curLabel()} (${(g.progress * 100).round()}%)',
+                              '${money(AppState.I.savedOf(g.id))} من ${money(g.target)} ${curLabel()} (${(g.target <= 0 ? 0 : (AppState.I.savedOf(g.id) / g.target * 100).clamp(0, 100)).round()}%)',
                               style: TextStyle(
                                   fontSize: 13, color: AppColors.textMuted)),
                         ],

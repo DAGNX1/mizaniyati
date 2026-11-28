@@ -38,8 +38,9 @@ class AppState extends ChangeNotifier {
   Set<String> handledKeys = {};
   String lastScanInfo = '';
   List<Map<String, dynamic>> trash = []; // deleted transactions
-  double balanceAdj = 0; // manual balance adjustment (not income/expense)
+  double balanceAdj = 0; // legacy: folded into adjustment transactions
   List<Map<String, dynamic>> adjLog = [];
+  bool hideBalance = false;
 
   bool _ready = false;
   bool get ready => _ready;
@@ -77,6 +78,13 @@ class AppState extends ChangeNotifier {
     balanceAdj = double.tryParse(kvAll['balAdj'] ?? '') ?? 0;
     adjLog = _decodeList(kvAll['balAdjLog']).cast<Map<String, dynamic>>();
     handledKeys = _decodeList(kvAll['handled']).map((e) => e.toString()).toSet();
+    hideBalance = kvAll['hideBal'] == '1';
+  }
+
+  Future<void> setHideBalance(bool v) async {
+    hideBalance = v;
+    await _setKv('hideBal', v ? '1' : '0');
+    notifyListeners();
   }
 
   Map<String, dynamic> _decodeMap(String? s) {
@@ -161,16 +169,63 @@ class AppState extends ChangeNotifier {
     await saveGoals();
   }
 
-  Future<void> contributeGoal(String id, double delta) async {
+  /// Money currently inside a goal: the goal transfers (type 'goal')
+  /// are signed from the available balance, so saved = -sum.
+  double savedOf(String goalId) {
+    var v = 0.0;
+    for (final t in txns) {
+      if (t.isGoalMove && t.goalId == goalId) v -= t.amount;
+    }
+    return v;
+  }
+
+  double get goalsTotal {
+    var v = 0.0;
+    for (final g in goals) {
+      v += savedOf(g.id);
+    }
+    return v;
+  }
+
+  /// Moves money between the available balance and a goal.
+  /// delta > 0: into the goal (available goes down). delta < 0: back out.
+  Future<bool> contributeGoal(String id, double delta) async {
     final i = goals.indexWhere((g) => g.id == id);
-    if (i < 0) return;
-    final v = (goals[i].saved + delta).clamp(0, 1e12).toDouble();
-    goals[i] = goals[i].copyWith(saved: v);
+    if (i < 0 || delta == 0) return false;
+    if (delta > 0 && delta > availableBalance + 0.005) return false;
+    final cur = savedOf(id);
+    if (delta < 0 && -delta > cur + 0.005) return false;
+    final g = goals[i];
+    await addTxn(Txn(
+      title: delta > 0 ? 'تحويل لهدف: ${g.name}' : 'سحب من هدف: ${g.name}',
+      amount: -delta,
+      type: 'goal',
+      category: 'ادخار',
+      date: DateTime.now(),
+    ));
+    goals[i] = g.copyWith(saved: cur + delta);
     await saveGoals();
+    notifyListeners();
+    return true;
   }
 
   Future<void> removeGoal(String id) async {
-    goals.removeWhere((g) => g.id == id);
+    final i = goals.indexWhere((g) => g.id == id);
+    if (i < 0) return;
+    final g = goals[i];
+    final saved = savedOf(id);
+    if (saved > 0.005) {
+      // The goal's money goes back to the available balance.
+      await addTxn(Txn(
+        title: 'إرجاع من هدف: ${g.name}',
+        amount: saved,
+        type: 'goal',
+        category: 'ادخار',
+        date: DateTime.now(),
+        goalId: g.id,
+      ));
+    }
+    goals.removeWhere((e) => e.id == id);
     await saveGoals();
   }
 
@@ -592,7 +647,7 @@ class AppState extends ChangeNotifier {
     final d = await AppDb.instance.db;
     final data = {
       'app': 'mizaniyati',
-      'version': 2,
+      'version': 3,
       'exportedAt': DateTime.now().toIso8601String(),
       'settings': kvAll,
       'transactions': await d.query('transactions'),
@@ -654,7 +709,9 @@ class AppState extends ChangeNotifier {
         installments: installments,
         payments: payments,
         budgets: budgets,
-        goals: goals,
+        goals: [
+          for (final g in goals) g.copyWith(saved: savedOf(g.id)),
+        ],
         now: DateTime.now(),
       );
 
@@ -743,18 +800,23 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Sets the balance to [target] with an adjustment entry. It is not
-  /// counted as income or expense, only the total changes.
+  /// Sets the available balance to [target] with a "تعديل الرصيد" entry in
+  /// the transactions list. It is never counted as income or expense.
   Future<void> setBalance(double target) async {
-    final before = totalBalance;
+    final before = availableBalance;
     if ((target - before).abs() < 0.005) return;
-    balanceAdj += target - before;
+    await addTxn(Txn(
+      title: 'تعديل الرصيد',
+      amount: target - before,
+      type: 'adjustment',
+      category: 'تعديل الرصيد',
+      date: DateTime.now(),
+    ));
     adjLog.insert(0, {
       'from': before,
       'to': target,
       'at': DateTime.now().millisecondsSinceEpoch,
     });
-    await _setKv('balAdj', balanceAdj.toString());
     await _setKv('balAdjLog', jsonEncode(adjLog));
     notifyListeners();
   }
@@ -839,20 +901,24 @@ class AppState extends ChangeNotifier {
       .map((e) => e.month)
       .toSet();
 
-  double get totalBalance =>
-      balanceAdj +
-      txns.fold(
-          0.0,
-          (s, t) =>
-              s + (t.isTransfer ? 0 : (t.isExpense ? -t.amount : t.amount)));
+  /// The spendable balance: income - expenses, plus signed balance
+  /// adjustments and signed goal transfers. Bank-to-bank transfers (type
+  /// 'transfer') never affect it.
+  double get availableBalance => txns.fold(
+      0.0,
+      (s, t) => s +
+          (t.isTransfer ? 0 : (t.isExpense ? -t.amount : t.amount)));
+
+  /// Kept for older screens: available balance + money parked in goals.
+  double get totalBalance => availableBalance + goalsTotal;
 
   (double income, double expense) monthSummary(int year, int month) {
     var inc = 0.0, exp = 0.0;
     for (final t in txns) {
-      if (t.date.year == year && t.date.month == month && !t.isTransfer) {
+      if (t.date.year == year && t.date.month == month) {
         if (t.isExpense) {
           exp += t.amount;
-        } else {
+        } else if (t.type == 'income') {
           inc += t.amount;
         }
       }
@@ -874,11 +940,10 @@ class AppState extends ChangeNotifier {
   (double, double) rangeSummary(DateTime from, DateTime to) {
     var inc = 0.0, exp = 0.0;
     for (final t in txns) {
-      if (t.isTransfer) continue;
       if (t.date.isBefore(from) || !t.date.isBefore(to)) continue;
       if (t.isExpense) {
         exp += t.amount;
-      } else {
+      } else if (t.type == 'income') {
         inc += t.amount;
       }
     }
@@ -915,7 +980,7 @@ class AppState extends ChangeNotifier {
   List<(double, double)> yearSeries(int year) {
     final out = List<(double, double)>.filled(12, (0.0, 0.0));
     for (final t in txns) {
-      if (t.date.year == year && !t.isTransfer) {
+      if (t.date.year == year && (t.isExpense || t.type == 'income')) {
         final cur = out[t.date.month - 1];
         out[t.date.month - 1] = t.isExpense
             ? (cur.$1, cur.$2 + t.amount)

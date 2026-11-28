@@ -1,4 +1,6 @@
 import 'package:path/path.dart' as p;
+import 'dart:convert';
+
 import 'package:sqflite/sqflite.dart';
 
 class AppDb {
@@ -14,11 +16,57 @@ class AppDb {
     final path = p.join(dir, 'mizaniyati.db');
     _db = await openDatabase(
       path,
-      version: 2,
+      version: 3,
       onUpgrade: (d, oldV, newV) async {
         if (oldV < 2) {
           await d.execute(
               'CREATE TABLE IF NOT EXISTS kv(k TEXT PRIMARY KEY, v TEXT NOT NULL)');
+        }
+        if (oldV < 3) {
+          await d.execute(
+              'ALTER TABLE transactions ADD COLUMN goal_id TEXT');
+          // Fold the old single balance adjustment into an adjustment
+          // transaction so it shows in the list like any operation.
+          final kv = await d.query('kv');
+          final map = {
+            for (final r in kv) r['k'] as String: r['v'] as String
+          };
+          final balAdj = double.tryParse(map['balAdj'] ?? '') ?? 0;
+          if (balAdj.abs() >= 0.005) {
+            await d.insert('transactions', {
+              'title': 'تعديل الرصيد',
+              'amount': balAdj,
+              'type': 'adjustment',
+              'category': 'تعديل الرصيد',
+              'date': DateTime.now().millisecondsSinceEpoch,
+              'note': '',
+              'source': 'manual',
+            });
+          }
+          await d.insert('kv', {'k': 'balAdj', 'v': '0'},
+              conflictAlgorithm: ConflictAlgorithm.replace);
+          // Existing goal savings become real transfers out of the
+          // available balance, so "كل فلوسي" adds up.
+          try {
+            final goals = jsonDecode(map['goals'] ?? '[]');
+            if (goals is List) {
+              for (final g in goals) {
+                if (g is! Map) continue;
+                final saved = (g['saved'] as num?)?.toDouble() ?? 0;
+                if (saved <= 0) continue;
+                await d.insert('transactions', {
+                  'title': 'تحويل لهدف: ${g['name'] ?? ''}',
+                  'amount': -saved,
+                  'type': 'goal',
+                  'category': 'ادخار',
+                  'date': DateTime.now().millisecondsSinceEpoch,
+                  'note': '',
+                  'source': 'manual',
+                  'goal_id': (g['id'] ?? '').toString(),
+                });
+              }
+            }
+          } catch (_) {}
         }
       },
       onCreate: (d, v) async {
@@ -34,7 +82,8 @@ class AppDb {
             date INTEGER NOT NULL,
             note TEXT NOT NULL DEFAULT '',
             source TEXT NOT NULL DEFAULT 'manual',
-            sms_key TEXT UNIQUE
+            sms_key TEXT UNIQUE,
+            goal_id TEXT
           )
         ''');
         await d.execute('CREATE INDEX idx_txn_date ON transactions(date)');

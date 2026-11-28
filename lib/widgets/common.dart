@@ -43,6 +43,10 @@ IconData categoryIcon(String category) {
       return Icons.school_rounded;
     case 'أقساط':
       return Icons.payments_rounded;
+    case 'تعديل الرصيد':
+      return Icons.tune_rounded;
+    case 'ادخار':
+      return Icons.savings_rounded;
     case 'راتب':
       return Icons.work_rounded;
     case 'حوالة':
@@ -77,9 +81,18 @@ class TxnTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final color = txn.isTransfer
+    final special = txn.isAdjustment || txn.isGoalMove;
+    final color = txn.isTransfer || txn.isAdjustment
         ? AppColors.textMuted
-        : (txn.isExpense ? AppColors.expense : AppColors.income);
+        : (txn.isGoalMove
+            ? AppColors.primary
+            : (txn.isExpense ? AppColors.expense : AppColors.income));
+    final sign = txn.isTransfer
+        ? ''
+        : (special
+            ? (txn.amount < 0 ? '-' : '+')
+            : (txn.isExpense ? '-' : '+'));
+    final shown = special ? txn.amount.abs() : txn.amount;
     return InkWell(
       onTap: onTap,
       borderRadius: BorderRadius.circular(16),
@@ -121,13 +134,31 @@ class TxnTile extends StatelessWidget {
               ),
             ),
             const SizedBox(width: 8),
-            Text(
-              '${txn.isTransfer ? '⇄' : (txn.isExpense ? '-' : '+')} ${money(txn.amount)}',
-              style: TextStyle(
-                fontWeight: FontWeight.w700,
-                fontSize: 15,
-                color: color,
-              ),
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              textDirection: TextDirection.ltr,
+              children: [
+                if (txn.isTransfer) ...[
+                  Icon(Icons.sync_alt_rounded, size: 15, color: color),
+                  const SizedBox(width: 4),
+                ] else
+                  Text(
+                    '$sign ',
+                    style: TextStyle(
+                      fontWeight: FontWeight.w700,
+                      fontSize: 15,
+                      color: color,
+                    ),
+                  ),
+                Text(
+                  money(shown),
+                  style: TextStyle(
+                    fontWeight: FontWeight.w700,
+                    fontSize: 15,
+                    color: color,
+                  ),
+                ),
+              ],
             ),
           ],
         ),
