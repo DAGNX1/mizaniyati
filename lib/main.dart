@@ -8,18 +8,33 @@ import 'package:local_auth/local_auth.dart';
 import 'screens/add_txn_sheet.dart';
 import 'screens/home_screen.dart';
 import 'screens/installments_screen.dart';
-import 'screens/more_screens.dart';
 import 'screens/reports_screen.dart';
-import 'screens/sms_screen.dart';
 import 'screens/transactions_screen.dart';
+import 'services/notification_service.dart';
 import 'state/app_state.dart';
 import 'theme.dart';
 import 'utils.dart';
+import 'widgets/app_drawer.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await AppState.I.init();
+  await NotificationService.I.init();
+  NotificationService.I.onOpen = (id, paid) async {
+    final s = AppState.I;
+    final i = s.installments.where((e) => e.id == id);
+    if (paid && i.isNotEmpty) {
+      final nd = s.nextDueOf(i.first);
+      if (nd != null) {
+        await s.markPayment(id, nd.monthKey, i.first.monthlyAmount);
+      }
+    }
+    s.tabRequest.value = 2;
+  };
   runApp(const MizaniyatiApp());
+  await AppState.I.askNotificationPermissionOnce();
+  await AppState.I.syncReminders();
+  await NotificationService.I.handleLaunch();
 }
 
 class MizaniyatiApp extends StatefulWidget {
@@ -65,6 +80,7 @@ class _MizaniyatiAppState extends State<MizaniyatiApp>
       }
       AppState.I.scanSms(auto: true);
       AppState.I.maybeAutoBackup();
+      AppState.I.syncReminders();
     }
   }
 
@@ -337,13 +353,31 @@ class MainShell extends StatefulWidget {
 class _MainShellState extends State<MainShell> {
   int _tab = 0;
 
-  static const _titles = [
-    'ميزانيتي',
-    'المصاريف',
-    'الأقساط',
-    'التقارير',
-    'رسائل البنك',
-  ];
+  @override
+  void initState() {
+    super.initState();
+    AppState.I.tabRequest.addListener(_onTabRequest);
+    WidgetsBinding.instance.addPostFrameCallback((_) => _onTabRequest());
+  }
+
+  @override
+  void dispose() {
+    AppState.I.tabRequest.removeListener(_onTabRequest);
+    super.dispose();
+  }
+
+  /// 2 = the installments screen (from a notification).
+  void _onTabRequest() {
+    final t = AppState.I.tabRequest.value;
+    if (t == null || !mounted) return;
+    AppState.I.tabRequest.value = null;
+    if (t == 2) {
+      Navigator.of(context).push(
+          MaterialPageRoute(builder: (_) => const InstallmentsScreen()));
+    }
+  }
+
+  static const _titles = ['ميزانيتي', 'المصاريف', 'التقارير'];
 
   void _go(int tab) => setState(() => _tab = tab);
 
@@ -352,34 +386,20 @@ class _MainShellState extends State<MainShell> {
     final screens = [
       HomeScreen(onNavigate: _go),
       const TransactionsScreen(),
-      const InstallmentsScreen(),
       const ReportsScreen(),
-      const SmsScreen(),
     ];
     return Scaffold(
+      drawer: const AppDrawer(),
       appBar: AppBar(
         title: Text(
           _tab == 0
               ? greetingFor(DateTime.now(), AppState.I.userName)
               : _titles[_tab],
         ),
-        leading: IconButton(
-          tooltip: 'المزيد',
-          onPressed: () =>
-              Navigator.of(context)
-                  .push(MaterialPageRoute(builder: (_) => const MoreScreen())),
-          icon: const Icon(Icons.menu_rounded),
-        ),
         actions: [
-          if (_tab == 1 || _tab == 2)
+          if (_tab == 1)
             IconButton(
-              onPressed: () {
-                if (_tab == 1) {
-                  openTxnSheet(context);
-                } else {
-                  openInstallmentSheet(context);
-                }
-              },
+              onPressed: () => openTxnSheet(context),
               icon: const Icon(Icons.add_rounded),
             ),
         ],
@@ -409,19 +429,9 @@ class _MainShellState extends State<MainShell> {
             label: 'المصاريف',
           ),
           NavigationDestination(
-            icon: Icon(Icons.payments_outlined),
-            selectedIcon: Icon(Icons.payments_rounded),
-            label: 'الأقساط',
-          ),
-          NavigationDestination(
             icon: Icon(Icons.bar_chart_rounded),
             selectedIcon: Icon(Icons.bar_chart_rounded),
             label: 'التقارير',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.sms_outlined),
-            selectedIcon: Icon(Icons.sms_rounded),
-            label: 'الرسائل',
           ),
         ],
       ),

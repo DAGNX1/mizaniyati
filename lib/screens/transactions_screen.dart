@@ -4,7 +4,64 @@ import '../state/app_state.dart';
 import '../theme.dart';
 import '../utils.dart';
 import '../widgets/common.dart';
+import '../models/models.dart';
 import 'add_txn_sheet.dart';
+
+const _quickCats = [
+  'بقالة',
+  'مطاعم وكافيهات',
+  'مواصلات',
+  'تسوق',
+  'عائلة وأصحاب',
+  'أخرى',
+];
+
+/// Tap on a domestic transfer: pick what it was for (or keep it as is).
+void _quickClassify(BuildContext context, Txn t) {
+  showModalBottomSheet(
+    context: context,
+    backgroundColor: Colors.transparent,
+    builder: (ctx) => Container(
+      decoration: BoxDecoration(
+        color: AppColors.background,
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
+      ),
+      padding: const EdgeInsets.fromLTRB(20, 14, 20, 24),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const Text('التحويل ده كان على إيه؟',
+              textAlign: TextAlign.center,
+              style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700)),
+          const SizedBox(height: 14),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              for (final c in _quickCats)
+                ActionChip(
+                  label: Text(c),
+                  onPressed: () async {
+                    Navigator.of(ctx).pop();
+                    await AppState.I.updateTxn(t.copyWith(category: c));
+                  },
+                ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          TextButton(
+            onPressed: () {
+              Navigator.of(ctx).pop();
+              openTxnSheet(context, existing: t);
+            },
+            child: const Text('تعديل كامل'),
+          ),
+        ],
+      ),
+    ),
+  );
+}
 
 class TransactionsScreen extends StatefulWidget {
   const TransactionsScreen({super.key});
@@ -136,7 +193,9 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
                             txn: t,
                             onTap: (t.isAdjustment || t.isGoalMove)
                                 ? null
-                                : () => openTxnSheet(context, existing: t),
+                                : () => t.category == kDomesticTransfer
+                                    ? _quickClassify(context, t)
+                                    : openTxnSheet(context, existing: t),
                           ),
                         );
                       },

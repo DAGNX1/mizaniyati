@@ -306,6 +306,8 @@ ParsedSms parseSms(SmsMessage sms, [String currency = 'SAR']) {
   ])) {
     return notFinancial();
   }
+  // "Adding money to a wallet" notice: the card purchase message is the record.
+  if (isWalletTopUpNotice(text)) return notFinancial();
   final txnWords = _has(text, [
         'بطاقة', 'مدى', 'حوالة', 'شراء', 'سحب', 'إيداع', 'ايداع', 'تفويض',
         'خصم', 'سداد', 'تحويل', 'استرجاع', 'راتب',
@@ -424,7 +426,7 @@ ParsedSms parseSms(SmsMessage sms, [String currency = 'SAR']) {
     case SmsKind.deposit:
       category = 'حوالة';
     case SmsKind.transferOut:
-      category = intl ? 'تحويلات دولية' : 'تحويلات';
+      category = intl ? 'تحويلات' : 'تحويلات داخلية';
     case SmsKind.withdrawal:
       category = 'نقد';
     case SmsKind.bill:
@@ -450,6 +452,18 @@ ParsedSms parseSms(SmsMessage sms, [String currency = 'SAR']) {
     fromName: fromName,
     toName: toName,
   );
+}
+
+bool isWalletTopUpNotice(String text) {
+  final l = normalizeText(text).toLowerCase();
+  return RegExp(r'[اإ]ضافة\s+[اأ]موال\s+(?:ل|إلى|الى)').hasMatch(l) ||
+      l.contains('wallet top') ||
+      l.contains('top up wallet');
+}
+
+bool isBarqMerchant(String? m) {
+  final l = (m ?? '').toLowerCase();
+  return l.contains('barq') || l.contains('برق');
 }
 
 /// Removes duplicates: the same transfer announced by two SMS, or an
@@ -545,9 +559,27 @@ int? inferInstallmentMonths(double total, double part, {double feeRoom = 0}) {
   return best;
 }
 
+/// True when two merchant names look like the same shop.
+bool sameMerchant(String? a, String? b) {
+  final x = merchantKey(a ?? '').replaceAll(' ', '');
+  final y = merchantKey(b ?? '').replaceAll(' ', '');
+  if (x.length < 3 || y.length < 3) return false;
+  return x == y || x.contains(y) || y.contains(x);
+}
+
+/// A debit may count as an installment payment of a plan that has no
+/// keyword only when it clearly belongs to it: a Tabby/Tamara style payment,
+/// an installment/loan message, or the same shop as the purchase. Amount
+/// alone is never enough (any 12 SAR meal can equal an installment).
+bool installmentSourceOk(ParsedSms q, String? planMerchant) =>
+    mentionsBnpl(q) ||
+    q.kind == SmsKind.loanInstallment ||
+    q.category == 'أقساط' ||
+    sameMerchant(q.merchant, planMerchant);
+
 bool smsMatchesInstallment(
     ParsedSms parsed, String keyword, double monthlyAmount,
-    {bool loose = false, double tol = 0.03}) {
+    {bool loose = false, double tol = 0.03, String? planMerchant}) {
   if (!parsed.isFinancial) return false;
   if (parsed.isExpense != true) return false;
   final amount = parsed.amount!;
@@ -556,6 +588,7 @@ bool smsMatchesInstallment(
   if (keyword.trim().isEmpty) {
     if (loose &&
         (amount - monthlyAmount).abs() <= tol &&
+        installmentSourceOk(parsed, planMerchant) &&
         parsed.kind != SmsKind.transferOut &&
         parsed.kind != SmsKind.transferIn &&
         parsed.kind != SmsKind.refund) {
@@ -590,23 +623,41 @@ bool sameNames(String? a, String? b) =>
 /// that has a matching transfer in (same amount, within a day), or a
 /// transfer addressed to the user's own name. International transfers are
 /// never matched here (no matching SAR deposit exists).
+bool _sameDay(DateTime a, DateTime b) =>
+    a.year == b.year && a.month == b.month && a.day == b.day;
+
 Set<String> findOwnTransfers(List<ParsedSms> items, String userName) {
   final own = <String>{};
   final outs = items
       .where((p) => p.isFinancial && p.kind == SmsKind.transferOut && !p.international)
       .toList();
   final ins = items
-      .where((p) => p.isFinancial && p.kind == SmsKind.transferIn)
+      .where((p) =>
+          p.isFinancial &&
+          (p.kind == SmsKind.transferIn || p.kind == SmsKind.deposit))
       .toList();
+  final usedIn = <String>{};
   for (final o in outs) {
     final named = o.toName != null &&
         (sameNames(o.toName, userName) || sameNames(o.toName, o.fromName));
     if (named) own.add(o.sms.key);
+    // Same amount, same calendar day, one-to-one: money that left one of the
+    // user's accounts and landed in another. Closest in time wins.
+    ParsedSms? best;
     for (final i in ins) {
+      if (usedIn.contains(i.sms.key)) continue;
       if ((i.amount! - o.amount!).abs() > 0.001) continue;
-      if (i.sms.date.difference(o.sms.date).inHours.abs() > 24) continue;
+      if (!_sameDay(i.sms.date, o.sms.date)) continue;
+      if (best == null ||
+          i.sms.date.difference(o.sms.date).abs() <
+              best.sms.date.difference(o.sms.date).abs()) {
+        best = i;
+      }
+    }
+    if (best != null) {
+      usedIn.add(best.sms.key);
       own.add(o.sms.key);
-      own.add(i.sms.key);
+      own.add(best.sms.key);
     }
   }
   for (final i in ins) {
@@ -614,5 +665,26 @@ Set<String> findOwnTransfers(List<ParsedSms> items, String userName) {
       own.add(i.sms.key);
     }
   }
+  own.addAll(_walletLegs(items));
   return own;
+}
+
+
+/// Money moving between the user's own accounts and the Barq wallet, in
+/// either direction (card top-ups, refunds or withdrawals back to the bank),
+/// is never an expense or income. Only the international transfer sent out
+/// of the wallet counts.
+Set<String> _walletLegs(List<ParsedSms> items) {
+  final res = <String>{};
+  for (final p in items) {
+    if (!p.isFinancial) continue;
+    if (p.kind == SmsKind.transferOut && p.international) continue;
+    if (isBarqMerchant(p.merchant) ||
+        isBarqMerchant(p.fromName) ||
+        isBarqMerchant(p.toName) ||
+        isBarqMerchant(normalizeText(p.sms.body))) {
+      res.add(p.sms.key);
+    }
+  }
+  return res;
 }

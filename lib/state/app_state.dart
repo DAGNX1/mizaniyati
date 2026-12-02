@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
@@ -8,6 +9,8 @@ import 'package:sqflite/sqflite.dart' show ConflictAlgorithm;
 import '../db/app_db.dart';
 import '../models/models.dart';
 import '../services/insights.dart';
+import '../services/installment_schedule.dart';
+import '../services/notification_service.dart';
 import '../utils.dart';
 import '../services/sms_parser.dart';
 import '../services/sms_service.dart';
@@ -16,8 +19,11 @@ List<ParsedSms> _parseAll((List<SmsMessage>, String) a) =>
     a.$1.map((m) => parseSms(m, a.$2)).toList();
 
 class AppState extends ChangeNotifier {
-  AppState._();
+  AppState._() {
+    addListener(_onChanged);
+  }
   static final AppState I = AppState._();
+  static const appVersion = 'v1.4.0';
 
   List<Txn> txns = [];
   List<Installment> installments = [];
@@ -42,8 +48,92 @@ class AppState extends ChangeNotifier {
   List<Map<String, dynamic>> adjLog = [];
   bool hideBalance = false;
 
+  // Subscriptions: detected ones are only suggestions. Nothing is reserved
+  // or alerted until the user confirms it. key -> {n: name, a: amount}.
+  Map<String, Map<String, dynamic>> subsOk = {};
+  Set<String> subsNo = {};
+
+  // Installment reminders (all controlled from the settings screen).
+  ReminderSettings reminder = const ReminderSettings();
+
+  /// Set by a tapped notification: the main shell opens this destination.
+  final ValueNotifier<int?> tabRequest = ValueNotifier<int?>(null);
+
+  /// Asks for the notification permission the first time only.
+  Future<void> askNotificationPermissionOnce() async {
+    if (kvAll['notifAsked'] == '1' || !reminder.on) return;
+    await _setKv('notifAsked', '1');
+    await NotificationService.I.requestPermission();
+  }
+
+  String _remSig = '';
+  Timer? _remTimer;
+
+  void _onChanged() {
+    if (!_ready) return;
+    final sig = [
+      reminder.on, reminder.daysBefore, reminder.hour, reminder.minute,
+      reminder.dueDay, txns.length,
+      txns.isEmpty ? 0 : txns.first.date.millisecondsSinceEpoch,
+      for (final i in installments)
+        '${i.id}|${i.name}|${i.monthlyAmount}|${i.months}|${i.startDate.millisecondsSinceEpoch}',
+      for (final p in payments)
+        '${p.installmentId}|${p.month}|${p.paidAt.millisecondsSinceEpoch}',
+    ].join(',');
+    if (sig == _remSig) return;
+    _remSig = sig;
+    _remTimer?.cancel();
+    _remTimer = Timer(const Duration(milliseconds: 700), syncReminders);
+  }
+
+  /// Re-creates the phone notifications from the current data.
+  Future<void> syncReminders() async {
+    await NotificationService.I.sync(
+      settings: reminder,
+      installments: installments,
+      payments: payments,
+      txns: txns,
+    );
+    await _notifyNewPayments();
+  }
+
+  /// A payment found in a bank message gets one "recorded" notification.
+  Future<void> _notifyNewPayments() async {
+    final seenRaw = kvAll['notifiedPay'];
+    final first = seenRaw == null;
+    final seen = _decodeList(seenRaw).map((e) => '${e['k']}').toSet();
+    final fresh = <String>[];
+    for (final p in payments) {
+      final k = '${p.installmentId}:${p.month}';
+      if (seen.contains(k)) continue;
+      fresh.add(k);
+      if (first || p.source != 'sms' || !reminder.on) continue;
+      if (DateTime.now().difference(p.paidAt).inDays > 2) continue;
+      final i = installments.where((e) => e.id == p.installmentId);
+      if (i.isEmpty) continue;
+      await NotificationService.I.showPaymentRecorded(
+          i.first, p.amount, nextDueFor(i.first, payments, txns));
+    }
+    if (first || fresh.isNotEmpty) {
+      final all = [...seen, ...fresh];
+      await _setKv('notifiedPay', jsonEncode([for (final k in all) {'k': k}]));
+    }
+  }
+
+  Future<void> setReminder(ReminderSettings r) async {
+    reminder = r;
+    await _setKv('remOn', r.on ? '1' : '0');
+    await _setKv('remDays', '${r.daysBefore}');
+    await _setKv('remHour', '${r.hour}');
+    await _setKv('remMin', '${r.minute}');
+    await _setKv('remDue', r.dueDay ? '1' : '0');
+    notifyListeners();
+  }
+
+  NextDue? nextDueOf(Installment i) => nextDueFor(i, payments, txns);
+
+
   bool _ready = false;
-  bool get ready => _ready;
 
   Future<void> init() async {
     final d = await AppDb.instance.db;
@@ -57,8 +147,94 @@ class AppState extends ChangeNotifier {
         .map(InstallmentPayment.fromMap)
         .toList();
     await _loadKv();
+    try {
+      await _fixWalletLegs(d);
+    } catch (_) {}
+    try {
+      await _fixWrongInstallmentMatches(d);
+    } catch (_) {}
     _ready = true;
     notifyListeners();
+  }
+
+  /// One-time clean-up of installment payments that older versions matched
+  /// by amount alone (a 12 SAR meal taken for 1/3 of a 35.94 purchase).
+  /// The payment link is removed and the plan amount restored from the
+  /// number in its name; the real expense row stays.
+  Future<void> _fixWrongInstallmentMatches(dynamic d) async {
+    if (kvAll['fixInstMatch133'] == '1') return;
+    for (final inst in List<Installment>.from(installments)) {
+      if (inst.id == null || !_isConfirmationPlan(inst)) continue;
+      final merchant = inst.name.endsWith('(قسط)')
+          ? inst.name.substring(0, inst.name.length - 5).trim()
+          : '';
+      var removed = false;
+      for (final pay in payments.where((e) => e.installmentId == inst.id && e.source == 'sms').toList()) {
+        final t = txns.where((x) => x.smsKey == pay.smsKey).toList();
+        if (t.isEmpty) continue;
+        final title = t.first.title;
+        final ok = ['tabby', 'تابي', 'tamara', 'تمارا']
+                .any((w) => title.toLowerCase().contains(w)) ||
+            t.first.category == 'أقساط' ||
+            sameMerchant(title, merchant);
+        if (ok) continue;
+        await d.delete('installment_payments', where: 'id = ?', whereArgs: [pay.id]);
+        payments.removeWhere((e) => e.id == pay.id);
+        removed = true;
+      }
+      if (!removed) continue;
+      final m = RegExp(r'(\d+(?:\.\d+)?)').firstMatch(inst.name);
+      final total = m == null ? null : double.tryParse(m.group(1)!);
+      if (total != null && total > 0) {
+        final upd = Installment(
+          id: inst.id,
+          name: inst.name,
+          totalAmount: total,
+          monthlyAmount: (total / inst.months * 100).round() / 100,
+          months: inst.months,
+          startDate: inst.startDate,
+          keyword: inst.keyword,
+        );
+        await d.update('installments', upd.toMap(), where: 'id = ?', whereArgs: [inst.id]);
+        final i = installments.indexWhere((e) => e.id == inst.id);
+        if (i >= 0) installments[i] = upd;
+      }
+    }
+    await _setKv('fixInstMatch133', '1');
+  }
+
+  /// One-time clean-up of Barq wallet money imported by older versions:
+  /// top-up notices read as income, card purchases at the wallet, and money
+  /// coming back from it all count as moves between the user's own accounts.
+  /// Only the international transfer sent out counts.
+  Future<void> _fixWalletLegs(dynamic d) async {
+    if (kvAll['fixWallet132'] == '1') return;
+    bool barq(Txn t) =>
+        t.source == 'sms' &&
+        t.type != 'transfer' &&
+        !t.note.contains('دولية') &&
+        isBarqMerchant(t.title);
+    final purchases = txns.where((t) => t.type == 'expense' && barq(t)).toList();
+    // top-up notices saved as income: same amount as a barq purchase within 15 minutes
+    for (final t in List<Txn>.from(txns)) {
+      if (t.source != 'sms' || t.type != 'income' || t.title != 'إيداع') continue;
+      final twin = purchases.any((p) =>
+          (p.amount - t.amount).abs() < 0.001 &&
+          p.date.difference(t.date).inMinutes.abs() <= 15);
+      if (!twin) continue;
+      await d.delete('transactions', where: 'id = ?', whereArgs: [t.id]);
+      txns.removeWhere((e) => e.id == t.id);
+    }
+    // every other barq row (purchases, money back from barq) is an own-account move
+    for (final t in List<Txn>.from(txns)) {
+      if (!barq(t)) continue;
+      final u = t.copyWith(
+          type: 'transfer', category: 'بين حساباتي', note: '${t.note} - محفظة برق');
+      await d.update('transactions', u.toMap(), where: 'id = ?', whereArgs: [t.id]);
+      final i = txns.indexWhere((e) => e.id == t.id);
+      if (i >= 0) txns[i] = u;
+    }
+    await _setKv('fixWallet132', '1');
   }
 
   Future<void> _loadKv() async {
@@ -79,6 +255,18 @@ class AppState extends ChangeNotifier {
     adjLog = _decodeList(kvAll['balAdjLog']).cast<Map<String, dynamic>>();
     handledKeys = _decodeList(kvAll['handled']).map((e) => e.toString()).toSet();
     hideBalance = kvAll['hideBal'] == '1';
+    subsOk = {
+      for (final e in _decodeMap(kvAll['subsOk']).entries)
+        if (e.value is Map) e.key: Map<String, dynamic>.from(e.value as Map)
+    };
+    subsNo = _decodeList(kvAll['subsNo']).map((e) => e.toString()).toSet();
+    reminder = ReminderSettings(
+      on: kvAll['remOn'] != '0',
+      daysBefore: (int.tryParse(kvAll['remDays'] ?? '') ?? 7).clamp(0, 60),
+      hour: (int.tryParse(kvAll['remHour'] ?? '') ?? 9).clamp(0, 23),
+      minute: (int.tryParse(kvAll['remMin'] ?? '') ?? 0).clamp(0, 59),
+      dueDay: kvAll['remDue'] != '0',
+    );
   }
 
   Future<void> setHideBalance(bool v) async {
@@ -232,27 +420,6 @@ class AppState extends ChangeNotifier {
   // ---- learning -------------------------------------------------------
 
   Future<void> _saveRules() => _setKv('rules', jsonEncode(rules));
-
-  /// Remember merchant -> category and re-label that merchant's history.
-  Future<void> learnMerchant(String merchant, String category) async {
-    final k = merchantKey(merchant);
-    if (k.isEmpty) return;
-    rules[k] = category;
-    await _saveRules();
-    final d = await AppDb.instance.db;
-    for (var i = 0; i < txns.length; i++) {
-      final t = txns[i];
-      if (t.isExpense &&
-          merchantKey(t.title) == k &&
-          t.category != category) {
-        final u = t.copyWith(category: category);
-        await d.update('transactions', u.toMap(),
-            where: 'id = ?', whereArgs: [t.id]);
-        txns[i] = u;
-      }
-    }
-    notifyListeners();
-  }
 
   String? categoryFor(ParsedSms p) {
     final k = merchantKey(p.merchant ?? '');
@@ -429,7 +596,7 @@ class AppState extends ChangeNotifier {
         final mk = monthKeyOf(t.date);
         if (plan.monthKeys().contains(mk)) {
           await markPayment(plan.id!, mk, t.amount,
-              source: 'sms', smsKey: t.smsKey);
+              source: 'sms', smsKey: t.smsKey, paidAt: t.date);
         }
         break;
       }
@@ -465,7 +632,7 @@ class AppState extends ChangeNotifier {
     try {
       final json = await exportBackup();
       await _native.invokeMethod<String>('saveBackup', {
-        'name': 'mizaniyati-auto-backup.json',
+        'name': 'mizaniyati-backup.json',
         'content': json,
         'overwrite': true,
       });
@@ -504,6 +671,7 @@ class AppState extends ChangeNotifier {
     for (final q in batch) {
       if (identical(q, c) || isPurchaseConfirmation(q)) continue;
       if (q.isExpense != true || q.amount == null) continue;
+      if (!installmentSourceOk(q, c.merchant)) continue;
       final dt = q.sms.date.difference(c.sms.date);
       if (dt.inHours < -48 || dt.inDays > 7) continue;
       final k = infer(q.amount!, q.sms.date, mentionsBnpl(q));
@@ -527,6 +695,9 @@ class AppState extends ChangeNotifier {
         if (dt.inHours < -48 || dt.inDays > 7) continue;
         final bnpl = ['tabby', 'تابي', 'tamara', 'تمارا']
             .any((w) => t.title.toLowerCase().contains(w));
+        if (!bnpl && t.category != 'أقساط' && !sameMerchant(t.title, c.merchant)) {
+          continue;
+        }
         final k = infer(t.amount, t.date, bnpl);
         if (k != null) {
           hitKey = t.smsKey;
@@ -577,7 +748,8 @@ class AppState extends ChangeNotifier {
       keyword: '',
     ));
     if (inst.monthKeys().contains(mk)) {
-      await markPayment(inst.id!, mk, real, source: 'sms', smsKey: hitKey);
+      await markPayment(inst.id!, mk, real,
+          source: 'sms', smsKey: hitKey, paidAt: hitDate);
     }
     handledKeys.add(c.sms.key);
     await _setKv('handled', jsonEncode(handledKeys.toList()));
@@ -600,13 +772,16 @@ class AppState extends ChangeNotifier {
               ? (inst.monthlyAmount * 0.06 < 1 ? 1.0 : inst.monthlyAmount * 0.06)
               : 0.03)
           : 0.03;
+      final planMerchant = inst.name.endsWith('(قسط)')
+          ? inst.name.substring(0, inst.name.length - 5).trim()
+          : null;
       if (smsMatchesInstallment(p, inst.keyword, inst.monthlyAmount,
-              loose: confPlan, tol: tol) ||
+              loose: confPlan, tol: tol, planMerchant: planMerchant) ||
           (confPlan &&
               mentionsBnpl(p) &&
               (p.amount! - inst.monthlyAmount).abs() <= tol)) {
         await markPayment(inst.id!, mk, p.amount!,
-            source: 'sms', smsKey: p.sms.key);
+            source: 'sms', smsKey: p.sms.key, paidAt: p.sms.date);
         // the real amount defines the installment from now on
         if ((p.amount! - inst.monthlyAmount).abs() > 0.005) {
           final d = await AppDb.instance.db;
@@ -638,7 +813,7 @@ class AppState extends ChangeNotifier {
     if (plan == null) return;
     final inst = await addInstallment(plan);
     await markPayment(inst.id!, monthKeyOf(p.sms.date), p.amount!,
-        source: 'sms', smsKey: p.sms.key);
+        source: 'sms', smsKey: p.sms.key, paidAt: p.sms.date);
   }
 
   // ---- backup / restore ---------------------------------------------
@@ -700,6 +875,9 @@ class AppState extends ChangeNotifier {
     } catch (e) {
       return 'حصلت مشكلة وقت الاسترجاع. بياناتك الحالية متغيرتش.';
     }
+    try {
+      await renameLegacyCategories(await AppDb.instance.db);
+    } catch (_) {}
     await init();
     return null;
   }
@@ -713,6 +891,8 @@ class AppState extends ChangeNotifier {
           for (final g in goals) g.copyWith(saved: savedOf(g.id)),
         ],
         now: DateTime.now(),
+        reminder: reminder,
+        confirmedSubs: subsOk.keys.toSet(),
       );
 
   Future<Txn> addTxn(Txn t) async {
@@ -857,7 +1037,7 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> markPayment(int installmentId, String month, double amount,
-      {String source = 'manual', String? smsKey}) async {
+      {String source = 'manual', String? smsKey, DateTime? paidAt}) async {
     final d = await AppDb.instance.db;
     final existing = payments.where(
         (e) => e.installmentId == installmentId && e.month == month);
@@ -868,7 +1048,7 @@ class AppState extends ChangeNotifier {
       amount: amount,
       source: source,
       smsKey: smsKey,
-      paidAt: DateTime.now(),
+      paidAt: paidAt ?? DateTime.now(),
     );
     final id = await d.insert('installment_payments', pay.toMap());
     payments.add(InstallmentPayment(
@@ -909,14 +1089,71 @@ class AppState extends ChangeNotifier {
       (s, t) => s +
           (t.isTransfer ? 0 : (t.isExpense ? -t.amount : t.amount)));
 
-  /// Kept for older screens: available balance + money parked in goals.
+  /// Available balance + money parked in goals.
   double get totalBalance => availableBalance + goalsTotal;
+
+  Future<void> confirmSub(Subscription s) async {
+    subsOk[s.key] = {'n': s.name, 'a': s.amount};
+    subsNo.remove(s.key);
+    await _setKv('subsOk', jsonEncode(subsOk));
+    await _setKv('subsNo', jsonEncode(subsNo.toList()));
+    notifyListeners();
+  }
+
+  /// "Not a subscription" (or "I cancelled it"): never suggested again.
+  Future<void> dismissSub(String key) async {
+    subsOk.remove(key);
+    subsNo.add(key);
+    await _setKv('subsOk', jsonEncode(subsOk));
+    await _setKv('subsNo', jsonEncode(subsNo.toList()));
+    notifyListeners();
+  }
+
+  /// Detected recurring charges the user has not answered yet.
+  List<Subscription> get subCandidates => detectSubscriptions(txns, DateTime.now())
+      .where((s) => !subsOk.containsKey(s.key) && !subsNo.contains(s.key))
+      .toList();
+
+  /// Confirmed subscriptions that are still being charged.
+  List<Subscription> get subsConfirmedLive => detectSubscriptions(txns, DateTime.now())
+      .where((s) => subsOk.containsKey(s.key))
+      .toList();
+
+  /// Unpaid installments due this month (or overdue): month by month.
+  double reservedForInstallments([DateTime? now]) {
+    final n = now ?? DateTime.now();
+    final nextMonth = DateTime(n.year, n.month + 1, 1);
+    var v = 0.0;
+    for (final i in installments) {
+      final nd = nextDueOf(i);
+      if (nd != null && nd.date.isBefore(nextMonth)) v += i.monthlyAmount;
+    }
+    return v;
+  }
+
+  /// Confirmed subscriptions whose next charge falls in this month.
+  double reservedForSubs([DateTime? now]) {
+    final n = now ?? DateTime.now();
+    final nextMonth = DateTime(n.year, n.month + 1, 1);
+    var v = 0.0;
+    for (final s in subsConfirmedLive) {
+      if (s.next.isBefore(nextMonth)) v += s.amount;
+    }
+    return v;
+  }
+
+  double get reservedTotal => reservedForInstallments() + reservedForSubs();
+
+  /// The big home number: what can be spent on food and drink now. Goal
+  /// money is already out of the available balance; international
+  /// transfers have already reduced the balance when they were sent.
+  double get availableToSpend => availableBalance - reservedTotal;
 
   (double income, double expense) monthSummary(int year, int month) {
     var inc = 0.0, exp = 0.0;
     for (final t in txns) {
       if (t.date.year == year && t.date.month == month) {
-        if (t.isExpense) {
+        if (t.countsExpense) {
           exp += t.amount;
         } else if (t.type == 'income') {
           inc += t.amount;
@@ -930,7 +1167,10 @@ class AppState extends ChangeNotifier {
       {String type = 'expense'}) {
     final out = <String, double>{};
     for (final t in txns) {
-      if (t.type == type && t.date.year == year && t.date.month == month) {
+      if (t.type == type &&
+          !(type == 'expense' && t.isIntl) &&
+          t.date.year == year &&
+          t.date.month == month) {
         out[t.category] = (out[t.category] ?? 0) + t.amount;
       }
     }
@@ -941,7 +1181,7 @@ class AppState extends ChangeNotifier {
     var inc = 0.0, exp = 0.0;
     for (final t in txns) {
       if (t.date.isBefore(from) || !t.date.isBefore(to)) continue;
-      if (t.isExpense) {
+      if (t.countsExpense) {
         exp += t.amount;
       } else if (t.type == 'income') {
         inc += t.amount;
@@ -953,12 +1193,17 @@ class AppState extends ChangeNotifier {
   Map<String, double> categoryTotalsRange(DateTime from, DateTime to) {
     final out = <String, double>{};
     for (final t in txns) {
-      if (!t.isExpense) continue;
+      if (!t.countsExpense) continue;
       if (t.date.isBefore(from) || !t.date.isBefore(to)) continue;
       out[t.category] = (out[t.category] ?? 0) + t.amount;
     }
     return out;
   }
+
+  /// International transfers sent abroad in the period (own section).
+  double intlTotal(DateTime from, DateTime to) => txns
+      .where((t) => t.isIntl && !t.date.isBefore(from) && t.date.isBefore(to))
+      .fold(0.0, (s, t) => s + t.amount);
 
   double transfersTotal(DateTime from, DateTime to) {
     var v = 0.0;
@@ -980,9 +1225,9 @@ class AppState extends ChangeNotifier {
   List<(double, double)> yearSeries(int year) {
     final out = List<(double, double)>.filled(12, (0.0, 0.0));
     for (final t in txns) {
-      if (t.date.year == year && (t.isExpense || t.type == 'income')) {
+      if (t.date.year == year && (t.countsExpense || t.type == 'income')) {
         final cur = out[t.date.month - 1];
-        out[t.date.month - 1] = t.isExpense
+        out[t.date.month - 1] = t.countsExpense
             ? (cur.$1, cur.$2 + t.amount)
             : (cur.$1 + t.amount, cur.$2);
       }
@@ -993,7 +1238,11 @@ class AppState extends ChangeNotifier {
   double yearTotal(int year, {required String type}) {
     var sum = 0.0;
     for (final t in txns) {
-      if (t.date.year == year && t.type == type) sum += t.amount;
+      if (t.date.year == year &&
+          t.type == type &&
+          !(type == 'expense' && t.isIntl)) {
+        sum += t.amount;
+      }
     }
     return sum;
   }

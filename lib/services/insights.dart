@@ -1,6 +1,8 @@
 import '../utils.dart';
 import '../models/models.dart';
 import 'sms_parser.dart';
+import 'installment_schedule.dart';
+import 'notification_service.dart' show ReminderSettings, daysWord, installmentsWord;
 
 class Goal {
   final String id;
@@ -37,7 +39,10 @@ class Insight {
   final String icon; // material icon key used by the UI
   final String text;
   final String tone; // good | warn | info
-  const Insight(this.icon, this.text, this.tone);
+  final int? installmentId; // installment alerts get a "تم السداد" button
+  final String? monthKey;
+  const Insight(this.icon, this.text, this.tone,
+      {this.installmentId, this.monthKey});
 }
 
 class Subscription {
@@ -46,7 +51,9 @@ class Subscription {
   final DateTime last;
   final DateTime next;
   final int months;
-  const Subscription(this.name, this.amount, this.last, this.next, this.months);
+  final String key; // merchantKey, used to confirm or dismiss
+  const Subscription(this.name, this.amount, this.last, this.next, this.months,
+      [this.key = '']);
 }
 
 class WeeklySummary {
@@ -68,7 +75,7 @@ WeeklySummary weeklySummary(List<Txn> txns, DateTime now) {
   var count = 0;
   final byCat = <String, double>{};
   for (final t in txns) {
-    if (!t.isExpense) continue;
+    if (!t.countsExpense) continue;
     if (t.date.isAfter(start) && !t.date.isAfter(now)) {
       spent += t.amount;
       count++;
@@ -94,7 +101,7 @@ List<Subscription> detectSubscriptions(List<Txn> txns, DateTime now) {
   final groups = <String, List<Txn>>{};
   for (final t in txns) {
     if (!t.isExpense) continue;
-    if (t.category == 'تحويلات' || t.category == 'نقد') continue;
+    if (t.category == 'تحويلات' || t.category == 'تحويلات داخلية' || t.category == 'نقد') continue;
     final k = merchantKey(t.title);
     if (k.isEmpty) continue;
     groups.putIfAbsent(k, () => []).add(t);
@@ -122,7 +129,7 @@ List<Subscription> detectSubscriptions(List<Txn> txns, DateTime now) {
     final last = similar.last.date;
     final next = last.add(Duration(days: gap));
     if (next.isBefore(now.subtract(const Duration(days: 12)))) return;
-    out.add(Subscription(similar.last.title, med, last, next, sm.length));
+    out.add(Subscription(similar.last.title, med, last, next, sm.length, k));
   });
   out.sort((a, b) => a.next.compareTo(b.next));
   return out;
@@ -132,14 +139,6 @@ int _daysLeft(DateTime target, DateTime now) {
   final a = DateTime(now.year, now.month, now.day);
   final b = DateTime(target.year, target.month, target.day);
   return b.difference(a).inDays;
-}
-
-DateTime installmentDue(Installment i, String monthKey) {
-  final p = monthKey.split('-');
-  final y = int.parse(p[0]);
-  final m = int.parse(p[1]);
-  final day = i.startDate.day.clamp(1, 28);
-  return DateTime(y, m, day);
 }
 
 String _fmt(double v) {
@@ -160,6 +159,8 @@ List<Insight> buildInsights({
   required Map<String, double> budgets,
   required List<Goal> goals,
   required DateTime now,
+  ReminderSettings reminder = const ReminderSettings(),
+  Set<String> confirmedSubs = const {},
 }) {
   final out = <Insight>[];
   final cur = _mk(now);
@@ -167,7 +168,6 @@ List<Insight> buildInsights({
 
   // Installments: last one, due soon, just finished.
   for (final i in installments) {
-    final keys = i.monthKeys();
     final paid = payments
         .where((p) => p.installmentId == i.id)
         .map((p) => p.month)
@@ -184,23 +184,52 @@ List<Insight> buildInsights({
       }
       continue;
     }
-    if (!keys.contains(cur) || paid.contains(cur)) continue;
-    final due = installmentDue(i, cur);
-    final left = _daysLeft(due, now);
-    final isLast = keys.last == cur;
+    final nd = nextDueFor(i, payments, txns);
+    if (nd == null) continue;
+    final left = _daysLeft(nd.date, now);
+    final d = dayMonth(nd.date);
+    final amt = '${_fmt(i.monthlyAmount)} ${curLabel()}';
+    final rest = nd.remaining - 1;
+    final tail = rest > 0 ? ' باقي ${installmentsWord(rest)}.' : ' ده آخر قسط.';
+    final startDay = nd.date.subtract(Duration(days: reminder.daysBefore));
+    final startAt = DateTime(startDay.year, startDay.month, startDay.day,
+        reminder.hour, reminder.minute);
     if (left < 0) {
       out.add(Insight(
           'alarm',
-          'قسط ${i.name} (${_fmt(i.monthlyAmount)} ${curLabel()}) لسه ما اتسددش وموعده عدّى. خلي بالك.',
-          'warn'));
-    } else if (left <= 5) {
-      final when = left == 0 ? 'النهاردة' : 'بعد $left يوم';
-      out.add(Insight(
-          'alarm',
-          isLast
-              ? 'آخر قسط من ${i.name} بيستحق $when. قربت تخلص!'
-              : 'قسط ${i.name} (${_fmt(i.monthlyAmount)} ${curLabel()}) بيستحق $when.',
-          'warn'));
+          'قسط ${i.name} $amt متأخر ${daysWord(-left)} (من $d). تم سداده؟',
+          'warn',
+          installmentId: i.id,
+          monthKey: nd.monthKey));
+    } else if (left == 0) {
+      out.add(Insight('alarm', 'النهاردة قسط ${i.name} $amt.$tail', 'warn',
+          installmentId: i.id, monthKey: nd.monthKey));
+    } else if (reminder.on &&
+        !now.isBefore(startAt) &&
+        left <= reminder.daysBefore) {
+      out.add(Insight('alarm',
+          'قسط ${i.name} $amt يوم $d (بعد ${daysWord(left)}).$tail', 'warn',
+          installmentId: i.id, monthKey: nd.monthKey));
+    }
+  }
+
+  // Thursday: next week's installments in one line.
+  if (reminder.on && now.weekday == DateTime.thursday) {
+    var n = 0;
+    var sum = 0.0;
+    for (final i in installments) {
+      final nd = nextDueFor(i, payments, txns);
+      if (nd == null) continue;
+      final left = _daysLeft(nd.date, now);
+      if (left >= 1 && left <= 7) {
+        n++;
+        sum += i.monthlyAmount;
+      }
+    }
+    if (n >= 2) {
+      out.add(Insight('alarm',
+          'الأسبوع الجاي: ${installmentsWord(n)} بإجمالي ${_fmt(sum)} ${curLabel()}.',
+          'info'));
     }
   }
 
@@ -208,7 +237,7 @@ List<Insight> buildInsights({
   double sumRange(DateTime from, DateTime to, {String? cat}) {
     var s = 0.0;
     for (final t in txns) {
-      if (!t.isExpense) continue;
+      if (!t.countsExpense) continue;
       if (t.date.isBefore(from) || !t.date.isBefore(to)) continue;
       if (cat != null && t.category != cat) continue;
       s += t.amount;
@@ -290,7 +319,9 @@ List<Insight> buildInsights({
   }
 
   // Subscriptions.
+  // Only subscriptions the user confirmed ever produce an alert.
   for (final s in detectSubscriptions(txns, now)) {
+    if (!confirmedSubs.contains(s.key)) continue;
     final left = _daysLeft(s.next, now);
     if (left >= 0 && left <= 3) {
       out.add(Insight(

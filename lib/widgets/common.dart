@@ -13,8 +13,12 @@ IconData categoryIcon(String category) {
       return Icons.restaurant_rounded;
     case 'بقالة':
       return Icons.shopping_cart_rounded;
-    case 'تحويلات':
+    case 'تحويلات داخلية':
+    case 'دفع لأشخاص':
       return Icons.send_rounded;
+    case 'عائلة وأصحاب':
+      return Icons.groups_rounded;
+    case 'تحويلات':
     case 'تحويلات دولية':
       return Icons.public_rounded;
     case 'بين حساباتي':

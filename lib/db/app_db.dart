@@ -3,6 +3,20 @@ import 'dart:convert';
 
 import 'package:sqflite/sqflite.dart';
 
+/// 'دفع لأشخاص' became 'تحويلات داخلية'. Also used after a restore.
+Future<void> renameLegacyCategories(dynamic d) async {
+  await d.execute(
+      "UPDATE transactions SET category='تحويلات داخلية' WHERE category='دفع لأشخاص'");
+  for (final k in ['rules', 'trash', 'budgets']) {
+    final rows = await d.query('kv', where: 'k = ?', whereArgs: [k]);
+    if (rows.isEmpty) continue;
+    final v = rows.first['v'] as String;
+    if (!v.contains('دفع لأشخاص')) continue;
+    await d.update('kv', {'v': v.replaceAll('دفع لأشخاص', 'تحويلات داخلية')},
+        where: 'k = ?', whereArgs: [k]);
+  }
+}
+
 class AppDb {
   AppDb._();
   static final AppDb instance = AppDb._();
@@ -16,8 +30,16 @@ class AppDb {
     final path = p.join(dir, 'mizaniyati.db');
     _db = await openDatabase(
       path,
-      version: 3,
+      version: 5,
       onUpgrade: (d, oldV, newV) async {
+        if (oldV < 4) {
+          // 'تحويلات' now means international transfers only; domestic
+          // person-to-person transfers are expenses under 'دفع لأشخاص'.
+          await d.execute(
+              "UPDATE transactions SET category='دفع لأشخاص' WHERE category='تحويلات'");
+          await d.execute(
+              "UPDATE transactions SET category='تحويلات' WHERE category='تحويلات دولية'");
+        }
         if (oldV < 2) {
           await d.execute(
               'CREATE TABLE IF NOT EXISTS kv(k TEXT PRIMARY KEY, v TEXT NOT NULL)');
@@ -67,6 +89,9 @@ class AppDb {
               }
             }
           } catch (_) {}
+        }
+        if (oldV < 5) {
+          await renameLegacyCategories(d);
         }
       },
       onCreate: (d, v) async {

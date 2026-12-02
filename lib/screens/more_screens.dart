@@ -1,26 +1,19 @@
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
-import 'package:local_auth/local_auth.dart';
 
 import '../models/models.dart';
 import '../services/insights.dart';
-import '../services/sms_parser.dart' show currencyLabel;
+import '../services/notification_service.dart';
 import '../state/app_state.dart';
 import '../theme.dart';
 import '../utils.dart';
 import '../widgets/common.dart';
-import 'all_money_screen.dart';
-import 'developer_screen.dart';
-import 'trash_screens.dart';
 
-const _native = MethodChannel('mizaniyati/native');
-
-void _toast(BuildContext c, String m) {
+void toast(BuildContext c, String m) {
   if (!c.mounted) return;
   ScaffoldMessenger.of(c).showSnackBar(SnackBar(content: Text(m)));
 }
 
-Widget _tile(BuildContext context,
+Widget settingsTile(BuildContext context,
     {required IconData icon,
     required String title,
     String? subtitle,
@@ -47,306 +40,6 @@ Widget _tile(BuildContext context,
     trailing: trailing ??
         Icon(Icons.chevron_left_rounded, color: AppColors.textMuted),
   );
-}
-
-class MoreScreen extends StatelessWidget {
-  const MoreScreen({super.key});
-
-  void _open(BuildContext c, Widget w) =>
-      Navigator.of(c).push(MaterialPageRoute(builder: (_) => w));
-
-  @override
-  Widget build(BuildContext context) {
-    return ListenableBuilder(
-      listenable: AppState.I,
-      builder: (context, _) {
-        final s = AppState.I;
-        return Scaffold(
-          appBar: AppBar(title: const Text('المزيد')),
-          body: ListView(
-            padding: const EdgeInsets.fromLTRB(16, 8, 16, 32),
-            children: [
-              Card(
-                child: Column(
-                  children: [
-                    _tile(context,
-                        icon: Icons.account_balance_wallet_rounded,
-                        title: 'كل فلوسي',
-                        subtitle: 'المتاح + أهداف الادخار في مكان واحد',
-                        onTap: () =>
-                            _open(context, const AllMoneyScreen())),
-                    _tile(context,
-                        icon: Icons.pie_chart_rounded,
-                        title: 'الميزانيات الشهرية',
-                        subtitle: 'حد لكل تصنيف وتنبيه قبل ما تعدّيه',
-                        onTap: () => _open(context, const BudgetsScreen())),
-                    _tile(context,
-                        icon: Icons.flag_rounded,
-                        title: 'أهداف الادخار',
-                        subtitle: s.goals.isEmpty
-                            ? 'حط هدفك (عربية، سفر...) وتابع تقدمك'
-                            : '${s.goals.length} هدف',
-                        onTap: () => _open(context, const GoalsScreen())),
-                    _tile(context,
-                        icon: Icons.repeat_rounded,
-                        title: 'الاشتراكات المتكررة',
-                        subtitle: 'التطبيق بيكتشفها من رسايل البنك',
-                        onTap: () =>
-                            _open(context, const SubscriptionsScreen())),
-                    _tile(context,
-                        icon: Icons.calendar_view_week_rounded,
-                        title: 'ملخص الأسبوع',
-                        onTap: () => _open(context, const WeeklyScreen())),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 14),
-              Card(
-                child: Column(
-                  children: [
-                    _tile(context,
-                        icon: Icons.person_rounded,
-                        title: 'الاسم',
-                        subtitle: s.userName,
-                        onTap: () => _editName(context)),
-                    _tile(context,
-                        icon: Icons.tune_rounded,
-                        title: 'تعديل الرصيد',
-                        subtitle: 'صحّح الرصيد المتاح (بيظهر كعملية في القايمة)',
-                        onTap: () =>
-                            _open(context, const AdjustBalanceScreen())),
-                    _tile(context,
-                        icon: Icons.payments_rounded,
-                        title: 'العملة',
-                        subtitle:
-                            '${currencyLabel(s.currency)}: التطبيق بيقرا الرسايل بالعملة دي بس',
-                        onTap: () => _pickCurrency(context)),
-                    _tile(context,
-                        icon: Icons.dark_mode_rounded,
-                        title: 'المظهر',
-                        subtitle: switch (s.themeMode) {
-                          'dark' => 'داكن',
-                          'light' => 'فاتح',
-                          _ => 'زي الموبايل',
-                        },
-                        onTap: () => _pickTheme(context)),
-                    SwitchListTile(
-                      value: s.lockOn,
-                      activeThumbColor: AppColors.primary,
-                      onChanged: (v) => _toggleLock(context, v),
-                      secondary: Container(
-                        width: 40,
-                        height: 40,
-                        decoration: BoxDecoration(
-                          color: AppColors.primary.withValues(alpha: 0.12),
-                          borderRadius: BorderRadius.circular(12),
-                        ),
-                        child: const Icon(Icons.fingerprint_rounded,
-                            color: AppColors.primary, size: 20),
-                      ),
-                      title: Text('قفل التطبيق بالبصمة',
-                          style: TextStyle(
-                              fontWeight: FontWeight.w700,
-                              color: AppColors.textDark)),
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 14),
-              Card(
-                child: Column(
-                  children: [
-                    _tile(context,
-                        icon: Icons.code_rounded,
-                        title: 'المطوّر',
-                        subtitle: 'يوسف محمد',
-                        onTap: () => Navigator.push(
-                            context,
-                            MaterialPageRoute(
-                                builder: (_) => const DeveloperScreen()))),
-                    _tile(context,
-                        icon: Icons.account_balance_wallet_rounded,
-                        title: 'تعديل الرصيد',
-                        subtitle: 'غيّر الرصيد من غير ما يتحسب دخل أو مصروف',
-                        onTap: () => Navigator.push(
-                            context,
-                            MaterialPageRoute(
-                                builder: (_) => const AdjustBalanceScreen()))),
-                    _tile(context,
-                        icon: Icons.restore_from_trash_rounded,
-                        title: 'المحذوفات',
-                        subtitle: AppState.I.trash.isEmpty
-                            ? 'مفيش حاجة محذوفة'
-                            : '${AppState.I.trash.length} عملية تقدر ترجعها',
-                        onTap: () => Navigator.push(
-                            context,
-                            MaterialPageRoute(
-                                builder: (_) => const TrashScreen()))),
-                    _tile(context,
-                        icon: Icons.upload_file_rounded,
-                        title: 'نسخة احتياطية',
-                        subtitle: s.lastAutoBackup.isEmpty
-                            ? 'تتحفظ في Download (وفيه نسخة تلقائية مرة كل يوم عند فتح التطبيق)'
-                            : 'نسخة تلقائية يومية. آخر واحدة: ${s.lastAutoBackup} (Download/mizaniyati-auto-backup.json)',
-                        onTap: () => _backup(context)),
-                    _tile(context,
-                        icon: Icons.download_rounded,
-                        title: 'استرجاع من نسخة احتياطية',
-                        subtitle: 'اختار ملف النسخة (بيستبدل البيانات الحالية)',
-                        onTap: () => _restore(context)),
-                  ],
-                ),
-              ),
-            ],
-          ),
-        );
-      },
-    );
-  }
-
-  Future<void> _editName(BuildContext context) async {
-    final c = TextEditingController(text: AppState.I.userName);
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('اسمك'),
-        content: TextField(controller: c, autofocus: true),
-        actions: [
-          TextButton(
-              onPressed: () => Navigator.pop(ctx, false),
-              child: const Text('إلغاء')),
-          FilledButton(
-              onPressed: () => Navigator.pop(ctx, true),
-              child: const Text('حفظ')),
-        ],
-      ),
-    );
-    if (ok == true && c.text.trim().isNotEmpty) {
-      await AppState.I.setUserName(c.text);
-    }
-  }
-
-  Future<void> _pickTheme(BuildContext context) async {
-    final v = await showModalBottomSheet<String>(
-      context: context,
-      builder: (ctx) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            for (final (k, l, i) in const [
-              ('light', 'فاتح', Icons.light_mode_rounded),
-              ('dark', 'داكن', Icons.dark_mode_rounded),
-              ('system', 'زي الموبايل', Icons.phone_android_rounded),
-            ])
-              ListTile(
-                leading: Icon(i),
-                title: Text(l),
-                trailing: AppState.I.themeMode == k
-                    ? const Icon(Icons.check_rounded, color: AppColors.primary)
-                    : null,
-                onTap: () => Navigator.pop(ctx, k),
-              ),
-          ],
-        ),
-      ),
-    );
-    if (v != null) await AppState.I.setThemeMode(v);
-  }
-
-  Future<void> _pickCurrency(BuildContext context) async {
-    final v = await showModalBottomSheet<String>(
-      context: context,
-      builder: (ctx) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            for (final e in const {
-              'SAR': 'ريال سعودي',
-              'EGP': 'جنيه مصري',
-              'USD': 'دولار',
-              'AED': 'درهم إماراتي',
-              'KWD': 'دينار كويتي',
-              'QAR': 'ريال قطري',
-            }.entries)
-              ListTile(
-                title: Text('${e.value} (${currencyLabel(e.key)})'),
-                trailing: AppState.I.currency == e.key
-                    ? const Icon(Icons.check_rounded, color: AppColors.primary)
-                    : null,
-                onTap: () => Navigator.pop(ctx, e.key),
-              ),
-          ],
-        ),
-      ),
-    );
-    if (v != null) await AppState.I.setCurrency(v);
-  }
-
-  Future<void> _toggleLock(BuildContext context, bool on) async {
-    if (!on) {
-      await AppState.I.setLock(false);
-      return;
-    }
-    try {
-      final auth = LocalAuthentication();
-      if (!await auth.isDeviceSupported()) {
-        _toast(context, 'فعّل قفل الشاشة أو البصمة في إعدادات الموبايل الأول');
-        return;
-      }
-      final ok = await auth.authenticate(
-          localizedReason: 'أكد هويتك علشان نفعّل القفل');
-      if (ok) await AppState.I.setLock(true);
-    } catch (_) {
-      if (context.mounted) _toast(context, 'ماقدرتش أفعّل القفل');
-    }
-  }
-
-  Future<void> _backup(BuildContext context) async {
-    try {
-      final json = await AppState.I.exportBackup();
-      final t = DateTime.now();
-      String p(int v) => v.toString().padLeft(2, '0');
-      final name =
-          'mizaniyati-backup-${t.year}${p(t.month)}${p(t.day)}-${p(t.hour)}${p(t.minute)}.json';
-      final res = await _native
-          .invokeMethod<String>('saveBackup', {'name': name, 'content': json});
-      if (context.mounted) {
-        _toast(context, 'اتحفظت النسخة: ${res ?? name} (في Download)');
-      }
-    } catch (_) {
-      if (context.mounted) _toast(context, 'ماقدرتش أحفظ النسخة');
-    }
-  }
-
-  Future<void> _restore(BuildContext context) async {
-    final sure = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('استرجاع نسخة احتياطية'),
-        content: const Text(
-            'هيتم استبدال كل البيانات الحالية بالنسخة اللي تختارها. تكمل؟'),
-        actions: [
-          TextButton(
-              onPressed: () => Navigator.pop(ctx, false),
-              child: const Text('إلغاء')),
-          FilledButton(
-              onPressed: () => Navigator.pop(ctx, true),
-              child: const Text('كمل')),
-        ],
-      ),
-    );
-    if (sure != true) return;
-    try {
-      final content = await _native.invokeMethod<String>('pickBackup');
-      if (content == null || content.isEmpty) return;
-      final err = await AppState.I.importBackup(content);
-      if (context.mounted) {
-        _toast(context, err ?? 'تم الاسترجاع بنجاح');
-      }
-    } catch (_) {
-      if (context.mounted) _toast(context, 'ماقدرتش أقرا الملف');
-    }
-  }
 }
 
 // ---------------------------------------------------------------- budgets
@@ -386,26 +79,73 @@ class BudgetsScreen extends StatelessWidget {
     }
   }
 
+  Future<void> _addLimit(BuildContext context) async {
+    final free = [
+      for (final c in kExpenseCategories)
+        if (AppState.I.budgets[c] == null) c
+    ];
+    final cat = await showModalBottomSheet<String>(
+      context: context,
+      isScrollControlled: true,
+      builder: (ctx) => SafeArea(
+        child: ListView(
+          shrinkWrap: true,
+          children: [
+            Padding(
+              padding: const EdgeInsets.all(16),
+              child: Text('اختار التصنيف',
+                  style: TextStyle(
+                      fontWeight: FontWeight.w700, color: AppColors.textDark)),
+            ),
+            for (final c in free)
+              ListTile(
+                leading: Icon(categoryIcon(c), color: categoryColor(c)),
+                title: Text(c),
+                onTap: () => Navigator.pop(ctx, c),
+              ),
+          ],
+        ),
+      ),
+    );
+    if (cat != null && context.mounted) await _edit(context, cat);
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('الميزانيات الشهرية')),
+      appBar: AppBar(
+        title: const Text('الميزانيات'),
+        actions: [
+          IconButton(
+              tooltip: 'حد جديد',
+              onPressed: () => _addLimit(context),
+              icon: const Icon(Icons.add_rounded)),
+        ],
+      ),
       body: ListenableBuilder(
         listenable: AppState.I,
         builder: (context, _) {
           final now = DateTime.now();
           final totals = AppState.I.categoryTotals(now.year, now.month);
+          final cats = [
+            for (final c in kExpenseCategories)
+              if (AppState.I.budgets[c] != null) c
+          ];
+          if (cats.isEmpty) {
+            return const EmptyState(
+              icon: Icons.pie_chart_rounded,
+              title: 'مفيش حدود لسه',
+              subtitle: 'دوس + وحدد حد شهري لأي تصنيف (مثلا مطاعم وكافيهات)',
+            );
+          }
           return ListView(
             padding: const EdgeInsets.fromLTRB(16, 8, 16, 32),
             children: [
-              Text('اضغط على أي تصنيف علشان تحدد له حد شهري.',
-                  style: TextStyle(color: AppColors.textMuted, fontSize: 13)),
-              const SizedBox(height: 10),
-              for (final cat in kExpenseCategories)
+              for (final cat in cats)
                 Builder(builder: (_) {
                   final spent = totals[cat] ?? 0;
-                  final limit = AppState.I.budgets[cat];
-                  final r = limit == null ? 0.0 : spent / limit;
+                  final limit = AppState.I.budgets[cat]!;
+                  final r = spent / limit;
                   final color = r >= 1
                       ? AppColors.expense
                       : r >= 0.8
@@ -415,7 +155,7 @@ class BudgetsScreen extends StatelessWidget {
                     padding: const EdgeInsets.only(bottom: 10),
                     child: Card(
                       child: InkWell(
-                        borderRadius: BorderRadius.circular(20),
+                        borderRadius: BorderRadius.circular(22),
                         onTap: () => _edit(context, cat),
                         child: Padding(
                           padding: const EdgeInsets.all(14),
@@ -431,26 +171,21 @@ class BudgetsScreen extends StatelessWidget {
                                         style: TextStyle(
                                             fontWeight: FontWeight.w700,
                                             color: AppColors.textDark))),
-                                Text(
-                                    limit == null
-                                        ? '${money(spent)} ${curLabel()}'
-                                        : '${money(spent)} / ${money(limit)}',
+                                Text('${money(spent)} / ${money(limit)}',
                                     style: TextStyle(
                                         fontSize: 13,
                                         color: AppColors.textMuted)),
                               ]),
-                              if (limit != null) ...[
-                                const SizedBox(height: 10),
-                                ClipRRect(
-                                  borderRadius: BorderRadius.circular(8),
-                                  child: LinearProgressIndicator(
-                                    value: r.clamp(0, 1).toDouble(),
-                                    minHeight: 8,
-                                    color: color,
-                                    backgroundColor: AppColors.track,
-                                  ),
+                              const SizedBox(height: 10),
+                              ClipRRect(
+                                borderRadius: BorderRadius.circular(8),
+                                child: LinearProgressIndicator(
+                                  value: r.clamp(0, 1).toDouble(),
+                                  minHeight: 8,
+                                  color: color,
+                                  backgroundColor: AppColors.track,
                                 ),
-                              ],
+                              ),
                             ],
                           ),
                         ),
@@ -458,6 +193,11 @@ class BudgetsScreen extends StatelessWidget {
                     ),
                   );
                 }),
+              Padding(
+                padding: const EdgeInsets.only(top: 4),
+                child: Text('اضغط على أي حد علشان تعدله أو تشيله.',
+                    style: TextStyle(color: AppColors.textMuted, fontSize: 12)),
+              ),
             ],
           );
         },
@@ -548,7 +288,7 @@ class GoalsScreen extends StatelessWidget {
     if (ok == true && v != null && v != 0) {
       final done = await AppState.I.contributeGoal(g.id, v);
       if (!done && context.mounted) {
-        _toast(context, v > 0
+        toast(context, v > 0
             ? 'المبلغ أكبر من المتاح في الرصيد'
             : 'مفيش المبلغ ده جوه الهدف');
       }
@@ -559,7 +299,7 @@ class GoalsScreen extends StatelessWidget {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: const Text('أهداف الادخار'),
+        title: const Text('الأهداف'),
         actions: [
           IconButton(
               onPressed: () => _add(context),
@@ -601,13 +341,10 @@ class GoalsScreen extends StatelessWidget {
                                         fontWeight: FontWeight.w800,
                                         color: AppColors.textDark))),
                             IconButton(
-                                onPressed: () => _contribute(context, g),
-                                icon: const Icon(Icons.add_circle_rounded,
-                                    color: AppColors.primary)),
-                            IconButton(
+                                visualDensity: VisualDensity.compact,
                                 onPressed: () => AppState.I.removeGoal(g.id),
                                 icon: Icon(Icons.delete_outline_rounded,
-                                    color: AppColors.textMuted)),
+                                    size: 20, color: AppColors.textMuted)),
                           ]),
                           const SizedBox(height: 6),
                           ClipRRect(
@@ -617,7 +354,7 @@ class GoalsScreen extends StatelessWidget {
                                   ? 0
                                   : (AppState.I.savedOf(g.id) / g.target)
                                       .clamp(0.0, 1.0),
-                              minHeight: 10,
+                              minHeight: 8,
                               color: AppColors.primary,
                               backgroundColor: AppColors.track,
                             ),
@@ -627,71 +364,20 @@ class GoalsScreen extends StatelessWidget {
                               '${money(AppState.I.savedOf(g.id))} من ${money(g.target)} ${curLabel()} (${(g.target <= 0 ? 0 : (AppState.I.savedOf(g.id) / g.target * 100).clamp(0, 100)).round()}%)',
                               style: TextStyle(
                                   fontSize: 13, color: AppColors.textMuted)),
+                          const SizedBox(height: 10),
+                          Align(
+                            alignment: AlignmentDirectional.centerEnd,
+                            child: FilledButton.icon(
+                              onPressed: () => _contribute(context, g),
+                              icon: const Icon(Icons.add_rounded, size: 18),
+                              label: const Text('ادّخر'),
+                              style: FilledButton.styleFrom(
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 16, vertical: 8)),
+                            ),
+                          ),
                         ],
                       ),
-                    ),
-                  ),
-                ),
-            ],
-          );
-        },
-      ),
-    );
-  }
-}
-
-// ---------------------------------------------------------- subscriptions
-
-class SubscriptionsScreen extends StatelessWidget {
-  const SubscriptionsScreen({super.key});
-
-  @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(title: const Text('الاشتراكات المتكررة')),
-      body: ListenableBuilder(
-        listenable: AppState.I,
-        builder: (context, _) {
-          final now = DateTime.now();
-          final subs = detectSubscriptions(AppState.I.txns, now);
-          if (subs.isEmpty) {
-            return const EmptyState(
-              icon: Icons.repeat_rounded,
-              title: 'مفيش اشتراكات متكررة لسه',
-              subtitle:
-                  'لما نفس الخدمة تتخصم 3 شهور ورا بعض بنفس المبلغ تقريبا هتظهر هنا',
-            );
-          }
-          var total = 0.0;
-          for (final s in subs) {
-            total += s.amount;
-          }
-          return ListView(
-            padding: const EdgeInsets.fromLTRB(16, 8, 16, 32),
-            children: [
-              Text('إجمالي الاشتراكات: ${money(total)} ${curLabel()} في الشهر تقريبا',
-                  style: TextStyle(
-                      fontWeight: FontWeight.w700, color: AppColors.textDark)),
-              const SizedBox(height: 10),
-              for (final s in subs)
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 10),
-                  child: Card(
-                    child: ListTile(
-                      leading: const Icon(Icons.repeat_rounded,
-                          color: AppColors.primary),
-                      title: Text(s.name,
-                          style: TextStyle(
-                              fontWeight: FontWeight.w700,
-                              color: AppColors.textDark)),
-                      subtitle: Text(
-                          'الخصم الجاي تقريبا: ${dayLabel(s.next)} (${s.months} شهور متتالية)',
-                          style: TextStyle(
-                              fontSize: 12, color: AppColors.textMuted)),
-                      trailing: Text('${money(s.amount)} ${curLabel()}',
-                          style: TextStyle(
-                              fontWeight: FontWeight.w800,
-                              color: AppColors.textDark)),
                     ),
                   ),
                 ),
@@ -711,6 +397,9 @@ class WeeklyCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final w = weeklySummary(AppState.I.txns, DateTime.now());
+    final intlWeek = AppState.I.intlTotal(
+        DateTime.now().subtract(const Duration(days: 7)),
+        DateTime.now().add(const Duration(seconds: 1)));
     final change = w.previous <= 0
         ? null
         : ((w.spent - w.previous) / w.previous * 100).round();
@@ -731,6 +420,11 @@ class WeeklyCard extends StatelessWidget {
               Text('أكتر تصنيف: ${w.topCategory} (${money(w.topAmount)} ${curLabel()})',
                   style: TextStyle(color: AppColors.textMuted)),
             ],
+            if (intlWeek > 0) ...[
+              const SizedBox(height: 4),
+              Text('حوالات دولية: ${money(intlWeek)} ${curLabel()} (مش محسوبة في المصاريف)',
+                  style: TextStyle(color: AppColors.textMuted)),
+            ],
             if (change != null) ...[
               const SizedBox(height: 4),
               Text(
@@ -745,24 +439,6 @@ class WeeklyCard extends StatelessWidget {
                       fontWeight: FontWeight.w600)),
             ],
           ],
-        ),
-      ),
-    );
-  }
-}
-
-class WeeklyScreen extends StatelessWidget {
-  const WeeklyScreen({super.key});
-
-  @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(title: const Text('ملخص الأسبوع')),
-      body: ListenableBuilder(
-        listenable: AppState.I,
-        builder: (context, _) => ListView(
-          padding: const EdgeInsets.all(16),
-          children: const [WeeklyCard()],
         ),
       ),
     );
@@ -806,7 +482,7 @@ class InsightsSection extends StatelessWidget {
             : const Color(0xFF2563EB);
     return Column(
       children: [
-        for (final i in list.take(4))
+        for (final i in list.take(6))
           Padding(
             padding: const EdgeInsets.only(bottom: 8),
             child: Container(
@@ -828,11 +504,237 @@ class InsightsSection extends StatelessWidget {
                             height: 1.5,
                             color: AppColors.textDark)),
                   ),
+                  if (i.installmentId != null && i.monthKey != null)
+                    Padding(
+                      padding: const EdgeInsetsDirectional.only(start: 8),
+                      child: TextButton(
+                        onPressed: () {
+                          final inst = AppState.I.installments
+                              .where((e) => e.id == i.installmentId);
+                          if (inst.isEmpty) return;
+                          AppState.I.markPayment(i.installmentId!, i.monthKey!,
+                              inst.first.monthlyAmount);
+                        },
+                        style: TextButton.styleFrom(
+                            foregroundColor: toneColor(i.tone),
+                            visualDensity: VisualDensity.compact,
+                            padding:
+                                const EdgeInsets.symmetric(horizontal: 10)),
+                        child: const Text('تم السداد',
+                            style: TextStyle(fontWeight: FontWeight.w700)),
+                      ),
+                    ),
                 ],
               ),
             ),
           ),
       ],
+    );
+  }
+}
+
+
+String hm(int h, int m) {
+  final hh = h % 12 == 0 ? 12 : h % 12;
+  final mm = m.toString().padLeft(2, '0');
+  return '$hh:$mm ${h < 12 ? 'الصبح' : (h < 17 ? 'الضهر' : 'المغرب')}';
+}
+
+/// Settings for the installment reminders: days before, time, due-day
+/// reminder and a test button. Changes reschedule the phone notifications.
+class ReminderSettingsScreen extends StatefulWidget {
+  const ReminderSettingsScreen({super.key});
+
+  @override
+  State<ReminderSettingsScreen> createState() => _ReminderSettingsScreenState();
+}
+
+class _ReminderSettingsScreenState extends State<ReminderSettingsScreen>
+    with WidgetsBindingObserver {
+  bool? _allowed;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _check();
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) _check();
+  }
+
+  Future<void> _check() async {
+    final ok = await NotificationService.I.enabled();
+    if (mounted) setState(() => _allowed = ok);
+  }
+
+  ReminderSettings get _r => AppState.I.reminder;
+
+  Future<void> _save(
+      {bool? on, int? days, int? hour, int? minute, bool? dueDay}) {
+    return AppState.I.setReminder(ReminderSettings(
+      on: on ?? _r.on,
+      daysBefore: days ?? _r.daysBefore,
+      hour: hour ?? _r.hour,
+      minute: minute ?? _r.minute,
+      dueDay: dueDay ?? _r.dueDay,
+    ));
+  }
+
+  Future<void> _pickTime() async {
+    final t = await showTimePicker(
+        context: context,
+        initialTime: TimeOfDay(hour: _r.hour, minute: _r.minute));
+    if (t != null) await _save(hour: t.hour, minute: t.minute);
+  }
+
+  Future<void> _allow() async {
+    final ok = await NotificationService.I.requestPermission();
+    if (!ok) await NotificationService.I.openSystemSettings();
+    await _check();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: AppState.I,
+      builder: (context, _) {
+        final r = _r;
+        return Scaffold(
+          appBar: AppBar(title: const Text('تنبيهات الأقساط')),
+          body: ListView(
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 32),
+            children: [
+              Card(
+                child: SwitchListTile(
+                  value: r.on,
+                  activeThumbColor: AppColors.primary,
+                  onChanged: (v) async {
+                    await _save(on: v);
+                    if (v && _allowed != true) await _allow();
+                  },
+                  title: Text('فعّل التنبيهات',
+                      style: TextStyle(
+                          fontWeight: FontWeight.w700,
+                          color: AppColors.textDark)),
+                  subtitle:
+                      const Text('بتوصلك على الموبايل حتى لو التطبيق مقفول'),
+                ),
+              ),
+              if (r.on && _allowed == false) ...[
+                const SizedBox(height: 10),
+                Card(
+                  color: AppColors.expense.withValues(alpha: 0.10),
+                  child: ListTile(
+                    leading: Icon(Icons.notifications_off_rounded,
+                        color: AppColors.expense),
+                    title: const Text('الإشعارات مقفولة للتطبيق',
+                        style: TextStyle(fontWeight: FontWeight.w700)),
+                    subtitle: const Text('اسمح بيها علشان توصلك التنبيهات'),
+                    trailing: TextButton(
+                        onPressed: _allow, child: const Text('السماح')),
+                  ),
+                ),
+              ],
+              const SizedBox(height: 10),
+              Opacity(
+                opacity: r.on ? 1 : 0.45,
+                child: IgnorePointer(
+                  ignoring: !r.on,
+                  child: Card(
+                    child: Column(
+                      children: [
+                        ListTile(
+                          leading: const Icon(Icons.event_available_rounded,
+                              color: AppColors.primary),
+                          title: Text('قبل الموعد بكام يوم',
+                              style: TextStyle(
+                                  fontWeight: FontWeight.w700,
+                                  color: AppColors.textDark)),
+                          subtitle: Text(r.daysBefore == 0
+                              ? 'يوم الاستحقاق بس'
+                              : daysWord(r.daysBefore)),
+                          trailing: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              IconButton(
+                                  onPressed: r.daysBefore <= 0
+                                      ? null
+                                      : () => _save(days: r.daysBefore - 1),
+                                  icon: const Icon(
+                                      Icons.remove_circle_outline_rounded)),
+                              SizedBox(
+                                  width: 26,
+                                  child: Text('${r.daysBefore}',
+                                      textAlign: TextAlign.center,
+                                      style: const TextStyle(
+                                          fontWeight: FontWeight.w800,
+                                          fontSize: 16))),
+                              IconButton(
+                                  onPressed: r.daysBefore >= 30
+                                      ? null
+                                      : () => _save(days: r.daysBefore + 1),
+                                  icon: const Icon(
+                                      Icons.add_circle_outline_rounded)),
+                            ],
+                          ),
+                        ),
+                        ListTile(
+                          leading: const Icon(Icons.schedule_rounded,
+                              color: AppColors.primary),
+                          title: Text('وقت التنبيه',
+                              style: TextStyle(
+                                  fontWeight: FontWeight.w700,
+                                  color: AppColors.textDark)),
+                          subtitle: Text(hm(r.hour, r.minute)),
+                          trailing: const Icon(Icons.chevron_left_rounded),
+                          onTap: _pickTime,
+                        ),
+                        SwitchListTile(
+                          value: r.dueDay,
+                          activeThumbColor: AppColors.primary,
+                          onChanged: (v) => _save(dueDay: v),
+                          secondary: const Icon(Icons.today_rounded,
+                              color: AppColors.primary),
+                          title: Text('نبّهني يوم الاستحقاق كمان',
+                              style: TextStyle(
+                                  fontWeight: FontWeight.w700,
+                                  color: AppColors.textDark)),
+                          subtitle: const Text(
+                              'ولو القسط اتأخر بيفكّرك 3 أيام ورا بعض'),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 10),
+              OutlinedButton.icon(
+                onPressed: () async {
+                  if (_allowed != true) await _allow();
+                  await NotificationService.I.showTest();
+                },
+                icon: const Icon(Icons.notifications_active_outlined),
+                label: const Text('جرّب تنبيه دلوقتي'),
+              ),
+              const SizedBox(height: 10),
+              Text(
+                'التنبيه بيتحسب من موعد القسط القادم، وبيتحدّث لوحده لما رسالة البنك تأكد الدفع. تقدر تدوس «تم السداد» من التنبيه نفسه.',
+                style: TextStyle(
+                    fontSize: 12, height: 1.6, color: AppColors.textMuted),
+              ),
+            ],
+          ),
+        );
+      },
     );
   }
 }

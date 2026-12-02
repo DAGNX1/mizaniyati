@@ -25,6 +25,11 @@ class Txn {
 
   bool get isExpense => type == 'expense';
   bool get isTransfer => type == 'transfer';
+  /// International transfer out: money sent abroad. It leaves the balance but
+  /// is reported in its own section, not inside the living expenses.
+  bool get isIntl => type == 'expense' && category == 'تحويلات';
+  /// An expense that counts in expense totals, reports and summaries.
+  bool get countsExpense => isExpense && !isIntl;
   // 'adjustment': manual balance correction, amount is signed.
   // 'goal': money moved to (negative) or from (positive) a savings goal.
   bool get isAdjustment => type == 'adjustment';
@@ -176,6 +181,9 @@ class InstallmentPayment {
       );
 }
 
+/// Domestic person-to-person transfers (international ones stay 'تحويلات').
+const kDomesticTransfer = 'تحويلات داخلية';
+
 const kExpenseCategories = [
   'بنزين',
   'مطاعم وكافيهات',
@@ -188,8 +196,9 @@ const kExpenseCategories = [
   'ترفيه',
   'تعليم',
   'أقساط',
+  kDomesticTransfer,
+  'عائلة وأصحاب',
   'تحويلات',
-  'تحويلات دولية',
   'نقد',
   'رسوم',
   'أخرى',

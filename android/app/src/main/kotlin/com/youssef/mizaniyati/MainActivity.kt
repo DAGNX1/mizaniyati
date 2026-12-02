@@ -57,6 +57,27 @@ class MainActivity : FlutterFragmentActivity() {
                                     MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
                             }
                             val u = uri
+                            if (u != null && overwrite) {
+                                // Remove older backup files so storage never fills up.
+                                try {
+                                    contentResolver.query(
+                                        MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                                        arrayOf(MediaStore.MediaColumns._ID),
+                                        MediaStore.MediaColumns.DISPLAY_NAME + " LIKE ? AND " +
+                                            MediaStore.MediaColumns.DISPLAY_NAME + " != ?",
+                                        arrayOf("mizaniyati-%backup%", name), null
+                                    )?.use {
+                                        while (it.moveToNext()) {
+                                            try {
+                                                contentResolver.delete(
+                                                    android.content.ContentUris.withAppendedId(
+                                                        MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                                                        it.getLong(0)), null, null)
+                                            } catch (_: Exception) {}
+                                        }
+                                    }
+                                } catch (_: Exception) {}
+                            }
                             if (u == null) {
                                 result.error("save_failed", "insert failed", null)
                             } else {
@@ -67,6 +88,69 @@ class MainActivity : FlutterFragmentActivity() {
                             }
                         } catch (e: Exception) {
                             result.error("save_failed", e.message, null)
+                        }
+                    }
+                    "getTimeZone" -> {
+                        result.success(java.util.TimeZone.getDefault().id)
+                    }
+                    "openNotificationSettings" -> {
+                        try {
+                            val i = Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                                .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, packageName)
+                            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            startActivity(i)
+                            result.success(true)
+                        } catch (e: Exception) {
+                            result.error("open_failed", e.message, null)
+                        }
+                    }
+                    "saveImage" -> {
+                        try {
+                            val name = call.argument<String>("name") ?: "report.png"
+                            val b64 = call.argument<String>("base64") ?: ""
+                            val share = call.argument<Boolean>("share") ?: false
+                            val bytes = android.util.Base64.decode(b64, android.util.Base64.DEFAULT)
+                            contentResolver.delete(
+                                MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                                MediaStore.MediaColumns.DISPLAY_NAME + "=?",
+                                arrayOf(name)
+                            )
+                            val values = ContentValues().apply {
+                                put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+                                put(MediaStore.MediaColumns.MIME_TYPE, "image/png")
+                                put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+                            }
+                            val u = contentResolver.insert(
+                                MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                            if (u == null) {
+                                result.error("save_failed", "insert failed", null)
+                            } else {
+                                contentResolver.openOutputStream(u, "wt")?.use { it.write(bytes) }
+                                if (share) {
+                                    val send = Intent(Intent.ACTION_SEND).apply {
+                                        type = "image/png"
+                                        putExtra(Intent.EXTRA_STREAM, u)
+                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                    }
+                                    val chooser = Intent.createChooser(send, null)
+                                    chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    startActivity(chooser)
+                                }
+                                result.success(name)
+                            }
+                        } catch (e: Exception) {
+                            result.error("save_failed", e.message, null)
+                        }
+                    }
+                    "openUrl" -> {
+                        try {
+                            val i = Intent(Intent.ACTION_VIEW,
+                                android.net.Uri.parse(call.argument<String>("url") ?: ""))
+                            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            startActivity(i)
+                            result.success(true)
+                        } catch (e: Exception) {
+                            result.error("open_failed", e.message, null)
                         }
                     }
                     "pickBackup" -> {

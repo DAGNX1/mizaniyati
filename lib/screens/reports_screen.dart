@@ -1,10 +1,19 @@
+import 'dart:convert';
+import 'dart:ui' as ui;
+
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
+
+import '../services/installment_schedule.dart';
+import '../services/notification_service.dart' show installmentsWord;
 
 import '../state/app_state.dart';
 import '../theme.dart';
 import '../utils.dart';
 import '../widgets/bars_chart.dart';
 import '../widgets/common.dart';
+import '../widgets/donut_chart.dart';
 
 class ReportsScreen extends StatefulWidget {
   const ReportsScreen({super.key});
@@ -18,6 +27,8 @@ class _ReportsScreenState extends State<ReportsScreen> {
   late DateTime _weekStart;
   late DateTime _month;
   late int _year;
+  final GlobalKey _shotKey = GlobalKey();
+  bool _sharing = false;
 
   @override
   void initState() {
@@ -88,62 +99,233 @@ class _ReportsScreenState extends State<ReportsScreen> {
   }
 
   Widget _catCard(
-      List<MapEntry<String, double>> sorted, double expense, double maxCat) {
+      List<MapEntry<String, double>> sorted, double expense, double maxCat,
+      {required DateTime from, required DateTime to}) {
     return Card(
-          child: Padding(
-            padding: const EdgeInsets.all(16),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Text('المصاريف حسب التصنيف',
-                    style:
-                        TextStyle(fontWeight: FontWeight.w700, fontSize: 15)),
-                const SizedBox(height: 12),
-                if (sorted.isEmpty)
-                  Text('مفيش مصاريف في الفترة دي',
-                      style: TextStyle(
-                          color: AppColors.textMuted, fontSize: 13))
-                else
-                  for (final e in sorted)
-                    Padding(
-                      padding: const EdgeInsets.only(bottom: 12),
-                      child: Column(
-                        children: [
-                          Row(
-                            children: [
-                              Icon(categoryIcon(e.key),
-                                  size: 18, color: categoryColor(e.key)),
-                              const SizedBox(width: 8),
-                              Expanded(
-                                  child: Text(e.key,
-                                      style: const TextStyle(
-                                          fontSize: 13.5,
-                                          fontWeight: FontWeight.w600))),
-                              Text(
-                                  '${money(e.value)} • ${(e.value / (expense == 0 ? 1 : expense) * 100).toStringAsFixed(0)}%',
-                                  style: TextStyle(
-                                      fontSize: 12.5,
-                                      color: AppColors.textMuted)),
-                            ],
-                          ),
-                          const SizedBox(height: 6),
-                          ClipRRect(
-                            borderRadius: BorderRadius.circular(4),
-                            child: LinearProgressIndicator(
-                              value: e.value / maxCat,
-                              minHeight: 6,
-                              backgroundColor: AppColors.track,
-                              valueColor: AlwaysStoppedAnimation(
-                                  categoryColor(e.key)),
-                            ),
-                          ),
-                        ],
-                      ),
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text('المصاريف حسب التصنيف',
+                style: TextStyle(fontWeight: FontWeight.w700, fontSize: 15)),
+            const SizedBox(height: 12),
+            if (sorted.isEmpty)
+              Text('مفيش مصاريف في الفترة دي',
+                  style: TextStyle(color: AppColors.textMuted, fontSize: 13))
+            else ...[
+              Center(
+                child: DonutChart(
+                  data: sorted,
+                  centerLabel: 'المصاريف',
+                  centerValue: money(expense),
+                ),
+              ),
+              const SizedBox(height: 14),
+              for (final e in sorted)
+                InkWell(
+                  borderRadius: BorderRadius.circular(10),
+                  onTap: () => _showCategory(e.key, from, to),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 7),
+                    child: Row(
+                      children: [
+                        Container(
+                            width: 10,
+                            height: 10,
+                            decoration: BoxDecoration(
+                                color: categoryColor(e.key),
+                                shape: BoxShape.circle)),
+                        const SizedBox(width: 8),
+                        Icon(categoryIcon(e.key),
+                            size: 18, color: categoryColor(e.key)),
+                        const SizedBox(width: 8),
+                        Expanded(
+                            child: Text(e.key,
+                                style: const TextStyle(
+                                    fontSize: 13.5,
+                                    fontWeight: FontWeight.w600))),
+                        Text(
+                            '${money(e.value)} • ${(e.value / (expense == 0 ? 1 : expense) * 100).toStringAsFixed(0)}%',
+                            style: TextStyle(
+                                fontSize: 12.5, color: AppColors.textMuted)),
+                        Icon(Icons.chevron_left_rounded,
+                            size: 18, color: AppColors.textMuted),
+                      ],
                     ),
-              ],
+                  ),
+                ),
+              Text('دوس على أي تصنيف تشوف عملياته',
+                  style: TextStyle(fontSize: 11.5, color: AppColors.textMuted)),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  void _showCategory(String cat, DateTime from, DateTime to) {
+    final items = AppState.I.txns
+        .where((t) =>
+            t.countsExpense &&
+            t.category == cat &&
+            !t.date.isBefore(from) &&
+            t.date.isBefore(to))
+        .toList();
+    final total = items.fold<double>(0, (s, t) => s + t.amount);
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (ctx) => Container(
+        constraints:
+            BoxConstraints(maxHeight: MediaQuery.of(ctx).size.height * 0.75),
+        decoration: BoxDecoration(
+          color: AppColors.background,
+          borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
+        ),
+        padding: const EdgeInsets.fromLTRB(20, 14, 20, 20),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+                width: 40,
+                height: 4,
+                decoration: BoxDecoration(
+                    color: AppColors.handle,
+                    borderRadius: BorderRadius.circular(2))),
+            const SizedBox(height: 14),
+            Text('$cat • ${money(total)} ${curLabel()}',
+                style:
+                    const TextStyle(fontSize: 17, fontWeight: FontWeight.w700)),
+            const SizedBox(height: 10),
+            Flexible(
+              child: ListView(
+                shrinkWrap: true,
+                children: [for (final t in items) TxnTile(txn: t)],
+              ),
             ),
-          ),
-        );
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// Plain sentences about what changed versus the previous period.
+  List<String> _sentences(
+      Map<String, double> cur, Map<String, double> prev, String vs) {
+    final out = <String>[];
+    final names = cur.keys.toList()
+      ..sort((a, b) => cur[b]!.compareTo(cur[a]!));
+    for (final c in names.take(6)) {
+      final p = prev[c] ?? 0;
+      final v = cur[c]!;
+      if (p < 20 || v < 20) continue;
+      final pct = ((v - p) / p * 100).round();
+      if (pct.abs() < 15) continue;
+      out.add(pct > 0
+          ? 'صرفت على $c $pct% أكتر من $vs'
+          : 'صرفت على $c ${-pct}% أقل من $vs');
+      if (out.length == 3) break;
+    }
+    return out;
+  }
+
+  Widget _infoCard(IconData icon, String title, String text) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 14),
+      child: Card(
+        child: ListTile(
+          leading: Icon(icon, color: AppColors.primary),
+          title: Text(title,
+              style:
+                  const TextStyle(fontWeight: FontWeight.w700, fontSize: 14.5)),
+          subtitle: Text(text, style: const TextStyle(height: 1.6)),
+        ),
+      ),
+    );
+  }
+
+  Widget _sentencesCard(List<String> lines) {
+    if (lines.isEmpty) return const SizedBox.shrink();
+    return _infoCard(Icons.insights_rounded, 'إيه اللي اتغيّر',
+        lines.map((l) => '• $l').join('\n'));
+  }
+
+  /// How much can be spent per day until the end of the month.
+  Widget _dailyCard() {
+    final now = DateTime.now();
+    final daysLeft = DateTime(now.year, now.month + 1, 0).day - now.day + 1;
+    final bal = AppState.I.availableBalance;
+    final text = bal <= 0
+        ? 'رصيدك المتاح خلص. راجع مصاريفك لحد آخر الشهر (فاضل $daysLeft يوم).'
+        : 'تقدر تصرف حوالي ${money((bal / daysLeft).floorToDouble())} ${curLabel()} في اليوم لحد آخر الشهر (فاضل $daysLeft يوم، والمتاح ${money(bal)} ${curLabel()}).';
+    return _infoCard(Icons.today_rounded, 'كام أصرف في اليوم', text);
+  }
+
+  /// Installments: share of income and when the last one ends.
+  Widget _installmentsCard(double income) {
+    final s = AppState.I;
+    var monthly = 0.0;
+    var n = 0;
+    DateTime? lastEnd;
+    for (final i in s.installments) {
+      final nd = s.nextDueOf(i);
+      if (nd == null) continue;
+      n++;
+      monthly += i.monthlyAmount;
+      final end = addMonthsKeepDay(nd.date, nd.remaining - 1);
+      if (lastEnd == null || end.isAfter(lastEnd)) lastEnd = end;
+    }
+    if (n == 0) return const SizedBox.shrink();
+    final share = income > 0
+        ? ' (${(monthly / income * 100).round()}% من دخل الشهر)'
+        : '';
+    return _infoCard(
+        Icons.payments_rounded,
+        'الأقساط',
+        'عليك ${installmentsWord(n)} جاري بإجمالي ${money(monthly)} ${curLabel()} في الشهر$share. آخر قسط بيخلص ${monthLabel(lastEnd!)}.');
+  }
+
+  /// International transfers have their own section; they are not part of
+  /// the expense totals above.
+  Widget _intlCard(DateTime from, DateTime to) {
+    final items = AppState.I.txns
+        .where((t) => t.isIntl && !t.date.isBefore(from) && t.date.isBefore(to))
+        .toList()
+      ..sort((a, b) => b.date.compareTo(a.date));
+    if (items.isEmpty) return const SizedBox.shrink();
+    final total = items.fold<double>(0, (s, t) => s + t.amount);
+    return _infoCard(
+        Icons.public_rounded,
+        'حوالات دولية',
+        'حولت للخارج ${money(total)} ${curLabel()} في ${items.length == 1 ? 'حوالة' : '${items.length} حوالات'}. دي مش محسوبة في المصاريف.');
+  }
+
+  Future<void> _shareReport() async {
+    if (_sharing) return;
+    setState(() => _sharing = true);
+    try {
+      final b = _shotKey.currentContext?.findRenderObject()
+          as RenderRepaintBoundary?;
+      if (b == null) return;
+      final img = await b.toImage(pixelRatio: 2.5);
+      final data = await img.toByteData(format: ui.ImageByteFormat.png);
+      if (data == null) return;
+      await const MethodChannel('mizaniyati/native').invokeMethod('saveImage', {
+        'name':
+            'mizaniyati-report-${_month.year}-${_month.month.toString().padLeft(2, '0')}.png',
+        'base64': base64Encode(data.buffer.asUint8List()),
+        'share': true,
+      });
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('معرفتش أطلّع صورة التقرير')));
+      }
+    } finally {
+      if (mounted) setState(() => _sharing = false);
+    }
   }
 
   Widget _buildWeekly() {
@@ -229,9 +411,65 @@ class _ReportsScreenState extends State<ReportsScreen> {
           ),
         ),
         const SizedBox(height: 14),
-        _catCard(sorted, expense, maxCat),
+        _catCard(sorted, expense, maxCat, from: from, to: to),
       ],
     );
+  }
+
+  /// Top categories: this month (solid) against last month (grey).
+  List<Widget> _catCompare(
+      Map<String, double> cur, Map<String, double> prev) {
+    final top = (cur.entries.toList()
+          ..sort((a, b) => b.value.compareTo(a.value)))
+        .take(4)
+        .toList();
+    if (top.isEmpty) return const [];
+    var maxV = 1.0;
+    for (final e in top) {
+      if (e.value > maxV) maxV = e.value;
+      if ((prev[e.key] ?? 0) > maxV) maxV = prev[e.key]!;
+    }
+    Widget bar(double v, Color c, double h) => ClipRRect(
+          borderRadius: BorderRadius.circular(4),
+          child: LinearProgressIndicator(
+            value: (v / maxV).clamp(0.0, 1.0),
+            minHeight: h,
+            color: c,
+            backgroundColor: AppColors.track,
+          ),
+        );
+    return [
+      const SizedBox(height: 16),
+      Divider(height: 1, color: AppColors.line),
+      const SizedBox(height: 12),
+      Row(children: [
+        _LegendDot(color: AppColors.primary, label: 'الشهر ده'),
+        const SizedBox(width: 14),
+        _LegendDot(color: AppColors.handle, label: 'الشهر اللي فات'),
+      ]),
+      for (final e in top)
+        Padding(
+          padding: const EdgeInsets.only(top: 12),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(children: [
+                Expanded(
+                    child: Text(e.key,
+                        style: const TextStyle(
+                            fontSize: 13.5, fontWeight: FontWeight.w600))),
+                Text('${money(e.value)} / ${money(prev[e.key] ?? 0)}',
+                    style: TextStyle(
+                        fontSize: 12, color: AppColors.textMuted)),
+              ]),
+              const SizedBox(height: 6),
+              bar(e.value, AppColors.primary, 8),
+              const SizedBox(height: 3),
+              bar(prev[e.key] ?? 0, AppColors.handle, 5),
+            ],
+          ),
+        ),
+    ];
   }
 
   Widget _buildMonthly() {
@@ -246,10 +484,30 @@ class _ReportsScreenState extends State<ReportsScreen> {
     final sorted = cats.entries.toList()
       ..sort((a, b) => b.value.compareTo(a.value));
     final maxCat = sorted.isEmpty ? 1.0 : sorted.first.value;
+    final prevCats = AppState.I.categoryTotals(prev.year, prev.month);
+    final from = DateTime(_month.year, _month.month, 1);
+    final to = DateTime(_month.year, _month.month + 1, 1);
+    final left = income - expense;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        Align(
+          alignment: AlignmentDirectional.centerEnd,
+          child: TextButton.icon(
+            onPressed: _sharing ? null : _shareReport,
+            icon: const Icon(Icons.ios_share_rounded, size: 18),
+            label: Text(_sharing ? 'بجهّز الصورة...' : 'شارك التقرير كصورة'),
+          ),
+        ),
+        RepaintBoundary(
+          key: _shotKey,
+          child: Container(
+            color: AppColors.background,
+            padding: const EdgeInsets.symmetric(vertical: 4),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
         _periodSelector(
           label: monthLabel(_month),
           onPrev: () =>
@@ -310,12 +568,27 @@ class _ReportsScreenState extends State<ReportsScreen> {
                   style: TextStyle(
                       fontSize: 12.5, color: AppColors.textMuted),
                 ),
+                ..._catCompare(cats, prevCats),
               ],
             ),
           ),
         ),
         const SizedBox(height: 14),
-        _catCard(sorted, expense, maxCat),
+        _infoCard(
+            Icons.account_balance_wallet_rounded,
+            'ملخص الشهر',
+            'دخلك ${money(income)} ${curLabel()} وصرفت ${money(expense)}، فاضل ${money(left)} ${curLabel()}. مصاريفك ${changeLabel(expense, prevExpense)} من الشهر اللي فات.'),
+        _sentencesCard(_sentences(cats, prevCats, 'الشهر اللي فات')),
+        if (_month.year == DateTime.now().year &&
+            _month.month == DateTime.now().month)
+          _dailyCard(),
+        _installmentsCard(income),
+        _intlCard(from, to),
+        _catCard(sorted, expense, maxCat, from: from, to: to),
+              ],
+            ),
+          ),
+        ),
       ],
     );
   }

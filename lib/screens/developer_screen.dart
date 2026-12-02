@@ -3,6 +3,10 @@ import 'package:flutter/services.dart';
 
 import '../theme.dart';
 
+const _native = MethodChannel('mizaniyati/native');
+const kLinkedInUrl =
+    'https://www.linkedin.com/in/youssef-mohamed-245b492a1?utm_source=share_via&utm_content=profile&utm_medium=member_android';
+
 const kDevName = 'يوسف محمد';
 const kDevEmail = 'yfmd9090@gmail.com';
 
@@ -70,6 +74,20 @@ class DeveloperScreen extends StatelessWidget {
                       textDirection: TextDirection.ltr),
                   trailing: const Icon(Icons.copy_rounded, size: 18),
                   onTap: () => _copy(context, kDevEmail),
+                ),
+                ListTile(
+                  leading: const Icon(Icons.link_rounded,
+                      color: AppColors.primary),
+                  title: const Text('لينكد إن'),
+                  trailing: const Icon(Icons.open_in_new_rounded, size: 18),
+                  onTap: () async {
+                    try {
+                      await _native
+                          .invokeMethod('openUrl', {'url': kLinkedInUrl});
+                    } catch (_) {
+                      if (context.mounted) _copy(context, kLinkedInUrl);
+                    }
+                  },
                 ),
               ]),
             ),

@@ -29,12 +29,6 @@ String dayLabel(DateTime d) {
   return '${d.day} ${monthName(d.month)} ${d.year}';
 }
 
-String timeLabel(DateTime d) {
-  final h = d.hour.toString().padLeft(2, '0');
-  final m = d.minute.toString().padLeft(2, '0');
-  return '$h:$m';
-}
-
 String changeLabel(double current, double previous) {
   if (previous <= 0) {
     return current > 0 ? 'مقارنة جديدة' : 'زي الفترة اللي فاتت';

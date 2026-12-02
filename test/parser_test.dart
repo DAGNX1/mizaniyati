@@ -17,7 +17,7 @@ void main() {
       'شراء PoS\nعبر6608;مدى-جوجل باي\nبـSR 8\nلـTayyibah Suppli\n26/11/25 14:33':
           (true, 8, true, 'Tayyibah Suppli', 'بقالة'),
       'حوالة داخلية صادرة بـSR 33\nمن0929\nلـ3142;مصطفى حسن\n26/11/17 14:41':
-          (true, 33, true, 'حوالة إلى مصطفى حسن', 'تحويلات'),
+          (true, 33, true, 'حوالة إلى مصطفى حسن', 'تحويلات داخلية'),
       'شراء PoS\nعبر6608;مدى-جوجل باي\nبـSR 80.99\nلـHyper AlWafa\n26/11/12 20:02':
           (true, 80.99, true, 'Hyper AlWafa', 'بقالة'),
       'تفويض عبر الانترنت\nبطاقة:6608;مدى\nمن0929\nمبلغ:SR 24.50\nلدى:Jeeny\nفي:26/11/3 17:28':
@@ -25,9 +25,9 @@ void main() {
       'رمز مؤقت:2807\nلـ :تحويل داخلي - التطبيق\nالمبلغ:SAR 2,300.00':
           (false, null, null, null, null),
       'عزيزي العميل، تمت عملية التحويل الدولي بمبلغ 51 SAR بنجاح. رقم المعاملةRMT261126-107HLVPAGR':
-          (true, 51, true, 'حوالة دولية', 'تحويلات دولية'),
+          (true, 51, true, 'حوالة دولية', 'تحويلات'),
       'حوالة صادرة دولية\nالمبلغ: 51 ر.س\nمن: YOUSSEF MOHAMED\nالى: Youssef Mohamed Youssef Mohamed\n11/26/2026 ,10:11:25 AM':
-          (true, 51, true, 'حوالة دولية إلى Youssef Mohamed Youssef Mohamed', 'تحويلات دولية'),
+          (true, 51, true, 'حوالة دولية إلى Youssef Mohamed Youssef Mohamed', 'تحويلات'),
       'حوالة واردة راتب\nالمبلغ: ١٠٬٥٠٠ ر.س\nمن: شركة الاختبار\nالرصيد: 20,000 SAR':
           (true, 10500, false, 'شركة الاختبار', 'راتب'),
       'سحب صراف آلي\nمبلغ: 500 SAR\nالرصيد: 3,000 SAR':
@@ -178,10 +178,12 @@ void main() {
   });
 
   test('loose matching: generic debit equal to the installment', () {
-    final debit = parseSms(m(940, 'سحب\nبطاقة:6608;مدى\nبـSR 10.25\nلـXYZ SHOP\n26/11/26 18:11'));
+    final debit = parseSms(m(940, 'شراء PoS\nعبر6608;مدى\nبـSR 10.25\nلـXYZ SHOP\n26/11/26 18:11'));
     expect(debit.isFinancial, true);
     expect(smsMatchesInstallment(debit, '', 10.25), false);
-    expect(smsMatchesInstallment(debit, '', 10.25, loose: true), true);
+    // amount alone is not enough any more
+    expect(smsMatchesInstallment(debit, '', 10.25, loose: true), false);
+    expect(smsMatchesInstallment(debit, '', 10.25, loose: true, planMerchant: 'XYZ Shop'), true);
     expect(smsMatchesInstallment(debit, '', 11.5, loose: true), false);
   });
 

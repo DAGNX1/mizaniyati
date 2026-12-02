@@ -408,3 +408,12 @@ class _PayAskCard extends StatelessWidget {
     );
   }
 }
+
+void openSmsScreen(BuildContext context) {
+  Navigator.of(context).push(MaterialPageRoute(
+    builder: (_) => Scaffold(
+      appBar: AppBar(title: const Text('رسائل البنك')),
+      body: const SmsScreen(),
+    ),
+  ));
+}
