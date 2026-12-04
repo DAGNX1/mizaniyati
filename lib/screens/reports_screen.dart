@@ -9,6 +9,7 @@ import '../services/installment_schedule.dart';
 import '../services/notification_service.dart' show installmentsWord;
 
 import '../state/app_state.dart';
+import 'analytics_screen.dart';
 import '../theme.dart';
 import '../utils.dart';
 import '../widgets/bars_chart.dart';
@@ -65,6 +66,20 @@ class _ReportsScreenState extends State<ReportsScreen> {
                   textStyle: WidgetStateProperty.all(const TextStyle(
                       fontFamily: 'Cairo', fontWeight: FontWeight.w600)),
                 ),
+              ),
+            ),
+            const SizedBox(height: 12),
+            Card(
+              child: ListTile(
+                key: const ValueKey('openAnalytics'),
+                leading: const Icon(Icons.insights_rounded,
+                    color: AppColors.primary),
+                title: const Text('التحليل الذكي',
+                    style: TextStyle(fontWeight: FontWeight.w700)),
+                subtitle: const Text('نسبة الادخار، الاتجاه، وملاحظات'),
+                trailing: const Icon(Icons.chevron_left_rounded),
+                onTap: () => Navigator.of(context).push(MaterialPageRoute(
+                    builder: (_) => const AnalyticsScreen())),
               ),
             ),
             const SizedBox(height: 16),

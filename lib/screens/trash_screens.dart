@@ -57,7 +57,7 @@ class _AdjustBalanceScreenState extends State<AdjustBalanceScreen> {
   @override
   void initState() {
     super.initState();
-    final b = AppState.I.totalBalance;
+    final b = AppState.I.generalBalance;
     _c = TextEditingController(
         text: b % 1 == 0 ? b.toStringAsFixed(0) : b.toStringAsFixed(2));
   }
@@ -102,8 +102,8 @@ class _AdjustBalanceScreenState extends State<AdjustBalanceScreen> {
               padding: const EdgeInsets.all(20),
               children: [
                 Text(
-                  'الرصيد الحالي: ${money(AppState.I.totalBalance)}\n'
-                  'التعديل بيغيّر الرصيد بس، ومش بيتحسب دخل ولا مصروف.',
+                  'رصيد الحساب العام: ${money(AppState.I.generalBalance)}\n'
+                  'التعديل بيصحّح الحساب العام بس (مش الادخار)، ومش بيتحسب دخل ولا مصروف ولا بيظهر في التقارير.',
                   style: TextStyle(color: AppColors.textMuted),
                 ),
                 const SizedBox(height: 14),

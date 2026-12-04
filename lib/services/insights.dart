@@ -9,29 +9,87 @@ class Goal {
   final String name;
   final double target;
   final double saved;
+  /// Optional monthly automatic transfer from the main savings.
+  final bool autoOn;
+  final double autoAmount;
+  final int autoDay; // 1..28, chosen by the user
+  final String lastAutoMonth; // yyyy-MM of the last successful transfer
+  final String lastFailMonth; // yyyy-MM of the last "not enough savings" alert
+  /// active | done (completed and withdrawn) | kept (completed, money kept)
+  final String status;
+  final bool half; // 50% alert already sent
+  final bool threeQ; // 75% alert already sent
 
   const Goal(
       {required this.id,
       required this.name,
       required this.target,
-      required this.saved});
+      required this.saved,
+      this.autoOn = false,
+      this.autoAmount = 0,
+      this.autoDay = 1,
+      this.lastAutoMonth = '',
+      this.lastFailMonth = '',
+      this.status = 'active',
+      this.half = false,
+      this.threeQ = false});
 
-  Goal copyWith({String? name, double? target, double? saved}) => Goal(
-      id: id,
-      name: name ?? this.name,
-      target: target ?? this.target,
-      saved: saved ?? this.saved);
+  Goal copyWith(
+          {String? name,
+          double? target,
+          double? saved,
+          bool? autoOn,
+          double? autoAmount,
+          int? autoDay,
+          String? lastAutoMonth,
+          String? lastFailMonth,
+          String? status,
+          bool? half,
+          bool? threeQ}) =>
+      Goal(
+          id: id,
+          name: name ?? this.name,
+          target: target ?? this.target,
+          saved: saved ?? this.saved,
+          autoOn: autoOn ?? this.autoOn,
+          autoAmount: autoAmount ?? this.autoAmount,
+          autoDay: autoDay ?? this.autoDay,
+          lastAutoMonth: lastAutoMonth ?? this.lastAutoMonth,
+          lastFailMonth: lastFailMonth ?? this.lastFailMonth,
+          status: status ?? this.status,
+          half: half ?? this.half,
+          threeQ: threeQ ?? this.threeQ);
 
   double get progress => target <= 0 ? 0 : (saved / target).clamp(0, 1);
 
-  Map<String, Object?> toJson() =>
-      {'id': id, 'name': name, 'target': target, 'saved': saved};
+  Map<String, Object?> toJson() => {
+        'id': id,
+        'name': name,
+        'target': target,
+        'saved': saved,
+        'autoOn': autoOn,
+        'autoAmount': autoAmount,
+        'autoDay': autoDay,
+        'lastAutoMonth': lastAutoMonth,
+        'lastFailMonth': lastFailMonth,
+        'status': status,
+        'half': half,
+        'threeQ': threeQ,
+      };
 
   factory Goal.fromJson(Map<String, dynamic> j) => Goal(
         id: (j['id'] ?? '').toString(),
         name: (j['name'] ?? '').toString(),
         target: (j['target'] as num?)?.toDouble() ?? 0,
         saved: (j['saved'] as num?)?.toDouble() ?? 0,
+        autoOn: j['autoOn'] == true,
+        autoAmount: (j['autoAmount'] as num?)?.toDouble() ?? 0,
+        autoDay: ((j['autoDay'] as num?)?.toInt() ?? 1).clamp(1, 28),
+        lastAutoMonth: (j['lastAutoMonth'] ?? '').toString(),
+        lastFailMonth: (j['lastFailMonth'] ?? '').toString(),
+        status: (j['status'] ?? 'active').toString(),
+        half: j['half'] == true,
+        threeQ: j['threeQ'] == true,
       );
 }
 
@@ -95,46 +153,6 @@ WeeklySummary weeklySummary(List<Txn> txns, DateTime now) {
   return WeeklySummary(spent, prev, count, top, topAmt);
 }
 
-/// Finds recurring monthly charges: same merchant, similar amount, at
-/// least 3 different months, roughly a month apart.
-List<Subscription> detectSubscriptions(List<Txn> txns, DateTime now) {
-  final groups = <String, List<Txn>>{};
-  for (final t in txns) {
-    if (!t.isExpense) continue;
-    if (t.category == 'تحويلات' || t.category == 'تحويلات داخلية' || t.category == 'نقد') continue;
-    final k = merchantKey(t.title);
-    if (k.isEmpty) continue;
-    groups.putIfAbsent(k, () => []).add(t);
-  }
-  final out = <Subscription>[];
-  groups.forEach((k, list) {
-    list.sort((a, b) => a.date.compareTo(b.date));
-    final months = list.map((t) => _mk(t.date)).toSet();
-    if (months.length < 3) return;
-    final amounts = list.map((t) => t.amount).toList()..sort();
-    final med = amounts[amounts.length ~/ 2];
-    final similar =
-        list.where((t) => (t.amount - med).abs() <= med * 0.15).toList();
-    final sm = similar.map((t) => _mk(t.date)).toSet();
-    if (sm.length < 3 || similar.length < 3) return;
-    final gaps = <int>[];
-    for (var i = 1; i < similar.length; i++) {
-      final g = similar[i].date.difference(similar[i - 1].date).inDays;
-      if (g >= 12) gaps.add(g);
-    }
-    if (gaps.length < 2) return;
-    gaps.sort();
-    final gap = gaps[gaps.length ~/ 2];
-    if (gap < 25 || gap > 35) return;
-    final last = similar.last.date;
-    final next = last.add(Duration(days: gap));
-    if (next.isBefore(now.subtract(const Duration(days: 12)))) return;
-    out.add(Subscription(similar.last.title, med, last, next, sm.length, k));
-  });
-  out.sort((a, b) => a.next.compareTo(b.next));
-  return out;
-}
-
 int _daysLeft(DateTime target, DateTime now) {
   final a = DateTime(now.year, now.month, now.day);
   final b = DateTime(target.year, target.month, target.day);
@@ -156,11 +174,9 @@ List<Insight> buildInsights({
   required List<Txn> txns,
   required List<Installment> installments,
   required List<InstallmentPayment> payments,
-  required Map<String, double> budgets,
   required List<Goal> goals,
   required DateTime now,
   ReminderSettings reminder = const ReminderSettings(),
-  Set<String> confirmedSubs = const {},
 }) {
   final out = <Insight>[];
   final cur = _mk(now);
@@ -286,21 +302,6 @@ List<Insight> buildInsights({
         'warn'));
   }
 
-  // Budgets.
-  budgets.forEach((cat, limit) {
-    if (limit <= 0) return;
-    final spent = sumRange(monthStart, now.add(const Duration(days: 1)), cat: cat);
-    final r = spent / limit;
-    if (r >= 1) {
-      out.add(Insight('warning',
-          'عديت ميزانية $cat: ${_fmt(spent)} من ${_fmt(limit)} ${curLabel()}.', 'warn'));
-    } else if (r >= 0.8) {
-      out.add(Insight('warning',
-          'قربت تخلص ميزانية $cat: ${_fmt(spent)} من ${_fmt(limit)} ${curLabel()} (${(r * 100).round()}%).',
-          'warn'));
-    }
-  });
-
   // Goals.
   for (final g in goals) {
     if (g.target <= 0) continue;
@@ -315,19 +316,6 @@ List<Insight> buildInsights({
       out.add(Insight('flag',
           'عديت نص الطريق لهدفك "${g.name}" (${(g.progress * 100).round()}%).',
           'good'));
-    }
-  }
-
-  // Subscriptions.
-  // Only subscriptions the user confirmed ever produce an alert.
-  for (final s in detectSubscriptions(txns, now)) {
-    if (!confirmedSubs.contains(s.key)) continue;
-    final left = _daysLeft(s.next, now);
-    if (left >= 0 && left <= 3) {
-      out.add(Insight(
-          'repeat',
-          'اشتراك ${s.name} (${_fmt(s.amount)} ${curLabel()}) غالبا هيتخصم ${left == 0 ? 'النهاردة' : 'بعد $left يوم'}.',
-          'info'));
     }
   }
 

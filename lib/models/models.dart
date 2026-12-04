@@ -31,9 +31,14 @@ class Txn {
   /// An expense that counts in expense totals, reports and summaries.
   bool get countsExpense => isExpense && !isIntl;
   // 'adjustment': manual balance correction, amount is signed.
-  // 'goal': money moved to (negative) or from (positive) a savings goal.
+  // 'goal': money moved between the main savings and a goal: negative = into
+  // the goal (main savings goes down), positive = back to the main savings.
+  // It never touches the general account.
   bool get isAdjustment => type == 'adjustment';
-  bool get isGoalMove => type == 'goal';
+  bool get isGoalMove => type == 'goal' || type == 'save';
+  /// 'save': money moved between the general account and the main savings
+  /// (amount < 0: general -> savings, amount > 0: savings -> general).
+  bool get isSave => type == 'save';
 
   Map<String, Object?> toMap() => {
         'id': id,

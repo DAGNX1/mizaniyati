@@ -7,6 +7,7 @@ import '../services/sms_parser.dart' show currencyLabel;
 import '../state/app_state.dart';
 import '../theme.dart';
 import 'more_screens.dart';
+import 'notif_settings_screen.dart';
 import 'sms_screen.dart';
 import 'trash_screens.dart';
 
@@ -35,9 +36,15 @@ class SettingsScreen extends StatelessWidget {
                     settingsTile(context,
                         icon: Icons.tune_rounded,
                         title: 'تعديل الرصيد',
-                        subtitle: 'صحّح الرصيد (بيظهر كعملية في القايمة)',
+                        subtitle: 'بيصحّح المتاح للصرف بس ومش بيدخل في التقارير',
                         onTap: () =>
                             _open(context, const AdjustBalanceScreen())),
+                    settingsTile(context,
+                        icon: Icons.notifications_rounded,
+                        title: 'الإشعارات',
+                        subtitle: 'مفتاح لكل نوع، وقت الصمت، حد المتاح',
+                        onTap: () =>
+                            _open(context, const NotifSettingsScreen())),
                     settingsTile(context,
                         icon: Icons.notifications_active_rounded,
                         title: 'تنبيهات الأقساط',
@@ -85,8 +92,9 @@ class SettingsScreen extends StatelessWidget {
                         icon: Icons.payments_rounded,
                         title: 'العملة',
                         subtitle:
-                            '${currencyLabel(s.currency)}: التطبيق بيقرا الرسايل بالعملة دي بس',
-                        onTap: () => _pickCurrency(context)),
+                            '${currencyLabel(s.currency)}: اتحددت أول مرة ومش بتتغير',
+                        onTap: () => toast(context,
+                            'العملة بتتحدد مرة واحدة أول ما تفتح التطبيق')),
                     SwitchListTile(
                       value: s.lockOn,
                       activeThumbColor: AppColors.primary,
@@ -117,8 +125,8 @@ class SettingsScreen extends StatelessWidget {
                         icon: Icons.upload_file_rounded,
                         title: 'نسخة احتياطية',
                         subtitle: s.lastAutoBackup.isEmpty
-                            ? 'ملف واحد في Download بيتحدّث كل يوم وبيستبدل القديم'
-                            : 'نسخة تلقائية يومية. آخر واحدة: ${s.lastAutoBackup} (Download/mizaniyati-backup.json)',
+                            ? 'نسخة تلقائية يومية في Download، بيحتفظ بآخر نسختين'
+                            : 'نسخة تلقائية يومية. آخر واحدة: ${s.lastAutoBackup} (Download، آخر نسختين)',
                         onTap: () => _backup(context)),
                     settingsTile(context,
                         icon: Icons.download_rounded,
@@ -197,35 +205,6 @@ class SettingsScreen extends StatelessWidget {
     if (v != null) await AppState.I.setThemeMode(v);
   }
 
-  Future<void> _pickCurrency(BuildContext context) async {
-    final v = await showModalBottomSheet<String>(
-      context: context,
-      builder: (ctx) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            for (final e in const {
-              'SAR': 'ريال سعودي',
-              'EGP': 'جنيه مصري',
-              'USD': 'دولار',
-              'AED': 'درهم إماراتي',
-              'KWD': 'دينار كويتي',
-              'QAR': 'ريال قطري',
-            }.entries)
-              ListTile(
-                title: Text('${e.value} (${currencyLabel(e.key)})'),
-                trailing: AppState.I.currency == e.key
-                    ? const Icon(Icons.check_rounded, color: AppColors.primary)
-                    : null,
-                onTap: () => Navigator.pop(ctx, e.key),
-              ),
-          ],
-        ),
-      ),
-    );
-    if (v != null) await AppState.I.setCurrency(v);
-  }
-
   Future<void> _toggleLock(BuildContext context, bool on) async {
     if (!on) {
       await AppState.I.setLock(false);
@@ -249,12 +228,9 @@ class SettingsScreen extends StatelessWidget {
 
   Future<void> _backup(BuildContext context) async {
     try {
-      final json = await AppState.I.exportBackup();
-      const name = 'mizaniyati-backup.json';
-      final res = await _native.invokeMethod<String>('saveBackup',
-          {'name': name, 'content': json, 'overwrite': true});
+      final name = await AppState.I.saveBackupRotating();
       if (context.mounted) {
-        toast(context, 'اتحفظت النسخة: ${res ?? name} (في Download)');
+        toast(context, 'اتحفظت النسخة: $name (في Download)');
       }
     } catch (_) {
       if (context.mounted) toast(context, 'ماقدرتش أحفظ النسخة');

@@ -17,11 +17,55 @@ Future<void> renameLegacyCategories(dynamic d) async {
   }
 }
 
+/// Money model v2 (general account, main savings, goals). Runs once, also
+/// after restoring an older backup:
+/// - every old goal move also becomes a move between the general account and
+///   the main savings, so no balance changes;
+/// - international transfers sent from now on come out of the main savings
+///   (older ones keep reducing the general account).
+/// Returns true when it changed something.
+Future<bool> migrateMoneyModel(dynamic d) async {
+  final rows = await d.query('kv', where: 'k = ?', whereArgs: ['moneyModel']);
+  if (rows.isNotEmpty && rows.first['v'] == '2') return false;
+  final txs = await d.query('transactions');
+  if (txs.isNotEmpty) {
+    for (final t in txs) {
+      if (t['type'] != 'goal') continue;
+      await d.insert('transactions', {
+        'title': 'تحويل للادخار الرئيسي',
+        'amount': t['amount'],
+        'type': 'save',
+        'category': 'ادخار',
+        'date': t['date'],
+        'note': 'ترحيل تلقائي',
+        'source': 'manual',
+      });
+    }
+    await d.insert('kv',
+        {'k': 'intlCutover', 'v': '${DateTime.now().millisecondsSinceEpoch}'},
+        conflictAlgorithm: ConflictAlgorithm.replace);
+  } else {
+    await d.insert('kv', {'k': 'intlCutover', 'v': '0'},
+        conflictAlgorithm: ConflictAlgorithm.replace);
+  }
+  await d.insert('kv', {'k': 'moneyModel', 'v': '2'},
+      conflictAlgorithm: ConflictAlgorithm.replace);
+  return true;
+}
+
 class AppDb {
   AppDb._();
   static final AppDb instance = AppDb._();
 
   Database? _db;
+
+  /// Tests only: forget the open database so a fresh one is created.
+  Future<void> resetForTest() async {
+    try {
+      await _db?.close();
+    } catch (_) {}
+    _db = null;
+  }
 
   Future<Database> get db async {
     final existing = _db;

@@ -16,6 +16,21 @@ import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 
 class MainActivity : FlutterFragmentActivity() {
+    companion object {
+        @Volatile var foreground = false
+        @Volatile var appBg: MethodChannel? = null
+    }
+
+    override fun onResume() {
+        super.onResume()
+        foreground = true
+    }
+
+    override fun onPause() {
+        foreground = false
+        super.onPause()
+    }
+
     private var pickResult: MethodChannel.Result? = null
     private val pickReq = 9918
 
@@ -25,6 +40,7 @@ class MainActivity : FlutterFragmentActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        appBg = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "mizaniyati/bg")
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "mizaniyati/native")
             .setMethodCallHandler { call, result ->
                 when (call.method) {
@@ -64,8 +80,8 @@ class MainActivity : FlutterFragmentActivity() {
                                         MediaStore.Downloads.EXTERNAL_CONTENT_URI,
                                         arrayOf(MediaStore.MediaColumns._ID),
                                         MediaStore.MediaColumns.DISPLAY_NAME + " LIKE ? AND " +
-                                            MediaStore.MediaColumns.DISPLAY_NAME + " != ?",
-                                        arrayOf("mizaniyati-%backup%", name), null
+                                            MediaStore.MediaColumns.DISPLAY_NAME + " NOT IN (?, ?)",
+                                        arrayOf("mizaniyati-%backup%", "mizaniyati-backup-1.json", "mizaniyati-backup-2.json"), null
                                     )?.use {
                                         while (it.moveToNext()) {
                                             try {
@@ -172,8 +188,12 @@ class MainActivity : FlutterFragmentActivity() {
             .setMethodCallHandler { call, result ->
                 when (call.method) {
                     "checkPermission" -> result.success(hasSmsPermission())
+                    "checkReceive" -> result.success(
+                        ContextCompat.checkSelfPermission(this, Manifest.permission.RECEIVE_SMS) ==
+                            PackageManager.PERMISSION_GRANTED)
                     "requestPermission" -> {
-                        if (hasSmsPermission()) {
+                        if (hasSmsPermission() && ContextCompat.checkSelfPermission(
+                                this, Manifest.permission.RECEIVE_SMS) == PackageManager.PERMISSION_GRANTED) {
                             result.success(true)
                         } else if (pendingResult != null) {
                             result.error("busy", "permission request in progress", null)
@@ -181,7 +201,7 @@ class MainActivity : FlutterFragmentActivity() {
                             pendingResult = result
                             ActivityCompat.requestPermissions(
                                 this,
-                                arrayOf(Manifest.permission.READ_SMS),
+                                arrayOf(Manifest.permission.READ_SMS, Manifest.permission.RECEIVE_SMS),
                                 smsReqCode
                             )
                         }
@@ -239,8 +259,8 @@ class MainActivity : FlutterFragmentActivity() {
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode == smsReqCode) {
-            val granted = grantResults.isNotEmpty() &&
-                grantResults[0] == PackageManager.PERMISSION_GRANTED
+            // The app works with READ_SMS alone; RECEIVE_SMS only adds instant notices.
+            val granted = hasSmsPermission()
             pendingResult?.success(granted)
             pendingResult = null
         }

@@ -7,8 +7,8 @@ void main() {
   final s = AppState.I;
 
   setUp(() {
-    s.subsOk = {};
-    s.subsNo = {};
+  
+    s.mySubs = [];
     s.payments = [];
     s.goals = [];
     s.txns = [
@@ -35,9 +35,10 @@ void main() {
   });
 
   test('available to spend = balance - goals - this month unpaid installments', () {
-    expect(s.availableBalance, 750); // 1000 - 200 - 50
+    expect(s.availableBalance, 1000); // goal moves and new international transfers leave the general account out of it
+    s.intlCutover = 0;
     expect(s.reservedForInstallments(), 300);
-    expect(s.availableToSpend, 450);
+    expect(s.availableToSpend, 700);
   });
 
   test('a paid installment is not reserved again', () {
@@ -50,11 +51,11 @@ void main() {
           paidAt: now),
     ];
     expect(s.reservedForInstallments(), 0);
-    expect(s.availableToSpend, 750);
+    expect(s.availableToSpend, 1000);
   });
 
   test('unconfirmed subscriptions never reserve money', () {
     expect(s.reservedForSubs(), 0);
-    expect(s.subsOk, isEmpty);
+    expect(s.mySubs, isEmpty);
   });
 }

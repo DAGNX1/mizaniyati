@@ -18,30 +18,6 @@ void main() {
     expect(greetingFor(DateTime(2026, 1, 1, 2), ''), 'مساء الخير');
   });
 
-  test('subscription detection', () {
-    final txns = [
-      t('Netflix', 45, DateTime(2026, 8, 20)),
-      t('Netflix', 45, DateTime(2026, 9, 20)),
-      t('Netflix', 45, DateTime(2026, 10, 20)),
-      t('Netflix', 45, DateTime(2026, 11, 20)),
-      t('Panda', 30, DateTime(2026, 11, 1)),
-      t('Panda', 80, DateTime(2026, 11, 8)),
-    ];
-    final s = detectSubscriptions(txns, now);
-    expect(s.length, 1);
-    expect(s.first.name, 'Netflix');
-    expect(s.first.next.month, 12);
-  });
-
-  test('no subscription from random purchases', () {
-    final txns = [
-      t('Cafe', 20, DateTime(2026, 9, 3)),
-      t('Cafe', 35, DateTime(2026, 10, 9)),
-      t('Cafe', 12, DateTime(2026, 11, 15)),
-    ];
-    expect(detectSubscriptions(txns, now), isEmpty);
-  });
-
   test('weekly summary', () {
     final txns = [
       t('A', 100, DateTime(2026, 11, 25), cat: 'بنزين'),
@@ -79,14 +55,12 @@ void main() {
       txns: txns,
       installments: [inst],
       payments: pays,
-      budgets: {'بنزين': 110},
       goals: [const Goal(id: 'g', name: 'عربية', target: 1000, saved: 850)],
       now: now,
     );
     final texts = list.map((e) => e.text).join('\n');
     expect(texts, contains('آخر قسط'));
     expect(texts, contains('بتاكل برة'));
-    expect(texts, contains('ميزانية بنزين'));
     expect(texts, contains('عربية'));
   });
 
@@ -103,7 +77,7 @@ void main() {
       InstallmentPayment(installmentId: 2, month: '2026-11', amount: 100, paidAt: DateTime(2026, 11, 20)),
     ];
     final list = buildInsights(
-        txns: [], installments: [inst], payments: pays, budgets: {}, goals: [], now: now);
+        txns: [], installments: [inst], payments: pays, goals: [], now: now);
     expect(list.map((e) => e.text).join(), contains('الحمد لله'));
   });
 

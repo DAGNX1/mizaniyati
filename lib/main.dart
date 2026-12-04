@@ -8,6 +8,12 @@ import 'package:local_auth/local_auth.dart';
 import 'screens/add_txn_sheet.dart';
 import 'screens/home_screen.dart';
 import 'screens/installments_screen.dart';
+import 'screens/intl_screen.dart';
+import 'screens/more_screens.dart';
+import 'screens/notifications_screen.dart';
+import 'screens/notif_settings_screen.dart';
+import 'screens/settings_screen.dart';
+import 'screens/sms_screen.dart';
 import 'screens/reports_screen.dart';
 import 'screens/transactions_screen.dart';
 import 'services/notification_service.dart';
@@ -15,6 +21,23 @@ import 'state/app_state.dart';
 import 'theme.dart';
 import 'utils.dart';
 import 'widgets/app_drawer.dart';
+
+/// Runs in a headless engine when a message arrives and the app is closed:
+/// imports the new message, posts its notification, then tells the system
+/// it is done.
+@pragma('vm:entry-point')
+Future<void> smsBackground() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  const bg = MethodChannel('mizaniyati/bg');
+  try {
+    await AppState.I.init();
+    await NotificationService.I.init();
+    await AppState.I.scanRecent();
+  } catch (_) {}
+  try {
+    await bg.invokeMethod('done');
+  } catch (_) {}
+}
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -31,9 +54,17 @@ Future<void> main() async {
     }
     s.tabRequest.value = 2;
   };
+  NotificationService.I.onRoute =
+      (r) => AppState.I.routeRequest.value = r;
+  const MethodChannel('mizaniyati/bg').setMethodCallHandler((call) async {
+    if (call.method == 'smsArrived') await AppState.I.scanSms();
+    return null;
+  });
   runApp(const MizaniyatiApp());
+  AppState.I.ensureReceivePermission();
   await AppState.I.askNotificationPermissionOnce();
   await AppState.I.syncReminders();
+  await AppState.I.runDailyChecks();
   await NotificationService.I.handleLaunch();
 }
 
@@ -81,6 +112,7 @@ class _MizaniyatiAppState extends State<MizaniyatiApp>
       AppState.I.scanSms(auto: true);
       AppState.I.maybeAutoBackup();
       AppState.I.syncReminders();
+      AppState.I.runDailyChecks();
     }
   }
 
@@ -357,12 +389,17 @@ class _MainShellState extends State<MainShell> {
   void initState() {
     super.initState();
     AppState.I.tabRequest.addListener(_onTabRequest);
-    WidgetsBinding.instance.addPostFrameCallback((_) => _onTabRequest());
+    AppState.I.routeRequest.addListener(_onRoute);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _onTabRequest();
+      _onRoute();
+    });
   }
 
   @override
   void dispose() {
     AppState.I.tabRequest.removeListener(_onTabRequest);
+    AppState.I.routeRequest.removeListener(_onRoute);
     super.dispose();
   }
 
@@ -374,6 +411,46 @@ class _MainShellState extends State<MainShell> {
     if (t == 2) {
       Navigator.of(context).push(
           MaterialPageRoute(builder: (_) => const InstallmentsScreen()));
+    }
+  }
+
+  void _push(Widget w) =>
+      Navigator.of(context).push(MaterialPageRoute(builder: (_) => w));
+
+  /// A tapped notification (or a row in the notification list): open the
+  /// page it is about.
+  void _onRoute() {
+    final r = AppState.I.routeRequest.value;
+    if (r == null || !mounted) return;
+    AppState.I.routeRequest.value = null;
+    Navigator.of(context).popUntil((x) => x.isFirst);
+    if (r == 'home') {
+      _go(0);
+    } else if (r == 'expenses' || r == 'txns' || r.startsWith('txns:')) {
+      _go(1);
+    } else if (r == 'reports') {
+      _go(2);
+    } else if (r.startsWith('txn:')) {
+      _go(1);
+      final id = int.tryParse(r.substring(4));
+      final t = AppState.I.txns.where((e) => e.id == id);
+      if (t.isNotEmpty && !t.first.isAdjustment && !t.first.isGoalMove) {
+        openTxnSheet(context, existing: t.first);
+      }
+    } else if (r == 'installments' || r == 'instAsk' || r.startsWith('inst:')) {
+      _push(const InstallmentsScreen());
+    } else if (r == 'goals' || r == 'savings') {
+      _push(const GoalsScreen());
+    } else if (r == 'intl') {
+      _push(const IntlScreen());
+    } else if (r == 'pending') {
+      _push(const SmsScreen());
+    } else if (r == 'notifSettings') {
+      _push(const NotifSettingsScreen());
+    } else if (r == 'notifications') {
+      _push(const NotificationsScreen());
+    } else if (r == 'settings') {
+      _push(const SettingsScreen());
     }
   }
 
@@ -397,6 +474,19 @@ class _MainShellState extends State<MainShell> {
               : _titles[_tab],
         ),
         actions: [
+          ListenableBuilder(
+            listenable: AppState.I,
+            builder: (context, _) => Badge(
+              isLabelVisible: AppState.I.unreadCount > 0,
+              label: Text('${AppState.I.unreadCount}'),
+              alignment: AlignmentDirectional.topStart,
+              child: IconButton(
+                tooltip: 'الإشعارات',
+                onPressed: () => _push(const NotificationsScreen()),
+                icon: const Icon(Icons.notifications_none_rounded),
+              ),
+            ),
+          ),
           if (_tab == 1)
             IconButton(
               onPressed: () => openTxnSheet(context),

@@ -27,6 +27,15 @@ class SmsService {
     }
   }
 
+  /// Permission to be woken when a message arrives (instant notices).
+  Future<bool> checkReceive() async {
+    try {
+      return await _channel.invokeMethod<bool>('checkReceive') ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
   Future<bool> requestPermission() async {
     try {
       return await _channel.invokeMethod<bool>('requestPermission') ?? false;

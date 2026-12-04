@@ -1,8 +1,10 @@
 import 'package:flutter/material.dart';
 
+import '../screens/analytics_screen.dart';
 import '../screens/installments_screen.dart';
 import '../screens/intl_screen.dart';
 import '../screens/more_screens.dart';
+import '../screens/notifications_screen.dart';
 import '../screens/settings_screen.dart';
 import '../state/app_state.dart';
 import '../theme.dart';
@@ -66,11 +68,12 @@ class AppDrawer extends StatelessWidget {
             const SizedBox(height: 8),
             item(Icons.payments_outlined, 'الأقساط', const InstallmentsScreen(),
                 sub: '+ الاشتراكات'),
-            item(Icons.flag_outlined, 'الأهداف', const GoalsScreen()),
-            item(Icons.pie_chart_outline_rounded, 'الميزانيات',
-                const BudgetsScreen()),
+            item(Icons.flag_outlined, 'الادخار والأهداف', const GoalsScreen()),
+            item(Icons.insights_rounded, 'التحليل', const AnalyticsScreen()),
             item(Icons.flight_takeoff_rounded, 'الحوالات الدولية',
                 const IntlScreen()),
+            item(Icons.notifications_none_rounded, 'الإشعارات',
+                const NotificationsScreen()),
             item(Icons.settings_outlined, 'الإعدادات',
                 const SettingsScreen()),
           ],

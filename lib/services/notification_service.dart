@@ -9,6 +9,7 @@ import 'package:timezone/timezone.dart' as tz;
 import '../models/models.dart';
 import '../utils.dart';
 import 'installment_schedule.dart';
+import 'notif_center.dart' show isQuietHour;
 
 /// Reminder settings the user controls from the settings screen.
 class ReminderSettings {
@@ -104,6 +105,10 @@ class NotificationService {
 
   void _onResponse(NotificationResponse r) {
     final p = r.payload ?? '';
+    if (p.startsWith('route:')) {
+      onRoute?.call(p.substring(6));
+      return;
+    }
     if (!p.startsWith('inst:')) return;
     final id = int.tryParse(p.substring(5));
     if (id == null) return;
@@ -138,14 +143,16 @@ class NotificationService {
     } catch (_) {}
   }
 
-  NotificationDetails _details(String body, {bool action = true}) {
+  NotificationDetails _details(String body, {bool action = true, bool silent = false}) {
     return NotificationDetails(
       android: AndroidNotificationDetails(
-        _channelId,
-        'تنبيهات الأقساط',
+        silent ? 'installments_silent_v1' : _channelId,
+        silent ? 'تنبيهات الأقساط (صامتة)' : 'تنبيهات الأقساط',
         channelDescription: 'تذكير بمواعيد الأقساط',
-        importance: Importance.high,
-        priority: Priority.high,
+        importance: silent ? Importance.low : Importance.high,
+        priority: silent ? Priority.low : Priority.high,
+        playSound: !silent,
+        enableVibration: !silent,
         icon: 'ic_stat_notify',
         color: const Color(0xFF0F766E),
         category: AndroidNotificationCategory.reminder,
@@ -165,15 +172,18 @@ class NotificationService {
   tz.TZDateTime _at(DateTime day, int hour, int minute) =>
       tz.TZDateTime(tz.local, day.year, day.month, day.day, hour, minute);
 
+  int quietFrom = 23, quietTo = 7;
+
   Future<void> _schedule(
       int id, tz.TZDateTime when, String title, String body, int instId) async {
     if (!when.isAfter(tz.TZDateTime.now(tz.local))) return;
+    final quiet = isQuietHour(when, fromHour: quietFrom, toHour: quietTo);
     Future<void> go(AndroidScheduleMode mode) => _plugin.zonedSchedule(
           id: id,
           title: title,
           body: body,
           scheduledDate: when,
-          notificationDetails: _details(body),
+          notificationDetails: _details(body, silent: quiet),
           androidScheduleMode: mode,
           payload: 'inst:$instId',
         );
@@ -194,8 +204,15 @@ class NotificationService {
     required List<Installment> installments,
     required List<InstallmentPayment> payments,
     required List<Txn> txns,
+    bool weekOn = true,
+    bool dueOn = true,
+    bool lateOn = true,
+    int quietFrom = 23,
+    int quietTo = 7,
   }) async {
     if (!_ready) return;
+    this.quietFrom = quietFrom;
+    this.quietTo = quietTo;
     try {
       await _plugin.cancelAllPendingNotifications();
       if (!settings.on) return;
@@ -211,7 +228,7 @@ class NotificationService {
             left > 0 ? ' باقي ${installmentsWord(left)}.' : ' ده آخر قسط.';
         final d = dayMonth(nd.date);
 
-        if (settings.daysBefore > 0) {
+        if (weekOn && settings.daysBefore > 0) {
           final day = nd.date.subtract(Duration(days: settings.daysBefore));
           await _schedule(
               base,
@@ -220,7 +237,7 @@ class NotificationService {
               'قسط ${inst.name} $amount يوم $d (بعد ${daysWord(settings.daysBefore)}).$tail',
               id);
         }
-        if (settings.dueDay) {
+        if (dueOn && settings.dueDay) {
           await _schedule(
               base + 1,
               _at(nd.date, settings.hour, settings.minute),
@@ -228,7 +245,7 @@ class NotificationService {
               'النهاردة قسط ${inst.name} $amount.$tail',
               id);
         }
-        for (var k = 1; k <= 3; k++) {
+        for (var k = 1; lateOn && k <= 3; k++) {
           await _schedule(
               base + 1 + k,
               _at(nd.date.add(Duration(days: k)), settings.hour,
@@ -265,6 +282,44 @@ class NotificationService {
       );
     } catch (_) {}
   }
+
+  /// A general app notification (spending, goals, alerts...). Tapping it
+  /// opens [route] (see AppNotification.route). Silent in quiet hours.
+  Future<void> showApp({
+    required int id,
+    required String title,
+    required String body,
+    required String route,
+    bool silent = false,
+  }) async {
+    if (!_ready) return;
+    try {
+      await _plugin.show(
+        id: id,
+        title: title,
+        body: body.isEmpty ? title : body,
+        notificationDetails: NotificationDetails(
+          android: AndroidNotificationDetails(
+            silent ? 'app_silent_v1' : 'app_v1',
+            silent ? 'إشعارات صامتة' : 'إشعارات التطبيق',
+            channelDescription: 'عمليات وأهداف وتنبيهات',
+            importance: silent ? Importance.low : Importance.high,
+            priority: silent ? Priority.low : Priority.high,
+            playSound: !silent,
+            enableVibration: !silent,
+            icon: 'ic_stat_notify',
+            color: const Color(0xFF0F766E),
+            visibility: NotificationVisibility.private,
+            styleInformation: BigTextStyleInformation(body.isEmpty ? title : body),
+          ),
+        ),
+        payload: 'route:$route',
+      );
+    } catch (_) {}
+  }
+
+  /// (route): set by the app for notifications made by [showApp].
+  void Function(String route)? onRoute;
 
   Future<void> showTest() async {
     if (!_ready) return;

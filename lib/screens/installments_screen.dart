@@ -6,6 +6,7 @@ import '../services/notification_service.dart' show daysWord;
 import '../services/sms_parser.dart';
 import '../services/sms_service.dart';
 import '../state/app_state.dart';
+import '../services/manual_subs.dart';
 import '../theme.dart';
 import '../utils.dart';
 import '../widgets/common.dart';
@@ -78,6 +79,7 @@ class _InstallmentsTab extends StatelessWidget {
                   ),
                 ),
                 const SizedBox(height: 10),
+                for (final ask in AppState.I.instAsks) _AskCard(ask: ask),
                 for (final i in list) _InstallmentRow(installment: i),
               ],
             );
@@ -95,6 +97,48 @@ class _InstallmentsTab extends StatelessWidget {
           ),
         ),
       ],
+    );
+  }
+}
+
+/// "Which installment is this payment for?" with one button per plan.
+class _AskCard extends StatelessWidget {
+  final Map<String, dynamic> ask;
+  const _AskCard({required this.ask});
+
+  @override
+  Widget build(BuildContext context) {
+    final st = AppState.I;
+    final ids = [for (final e in (ask['ids'] as List? ?? [])) (e as num).toInt()];
+    final plans = [for (final i in st.installments) if (ids.contains(i.id)) i];
+    final amount = (ask['amount'] as num?)?.toDouble() ?? 0;
+    return Container(
+      key: ValueKey('ask-${ask['key']}'),
+      margin: const EdgeInsets.only(bottom: 10),
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: AppColors.primary.withValues(alpha: 0.10),
+        borderRadius: BorderRadius.circular(22),
+        border: Border.all(color: AppColors.primary.withValues(alpha: 0.4)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text('دفعة ${money(amount)} ${curLabel()} (${ask['title']}) لأنهي قسط؟',
+              style: TextStyle(
+                  fontWeight: FontWeight.w700, color: AppColors.textDark)),
+          const SizedBox(height: 10),
+          Wrap(spacing: 8, runSpacing: 8, children: [
+            for (final p in plans)
+              FilledButton(
+                key: ValueKey('askPlan-${p.id}'),
+                onPressed: () =>
+                    st.answerInstallmentAsk(ask['key'].toString(), p.id!),
+                child: Text(p.name),
+              ),
+          ]),
+        ],
+      ),
     );
   }
 }
@@ -235,140 +279,168 @@ class _SubscriptionsTab extends StatelessWidget {
       listenable: AppState.I,
       builder: (context, _) {
         final st = AppState.I;
-        final live = st.subsConfirmedLive;
-        final liveKeys = {for (final s in live) s.key};
-        final cands = st.subCandidates;
-        if (live.isEmpty && cands.isEmpty && st.subsOk.isEmpty) {
-          return const EmptyState(
-            icon: Icons.repeat_rounded,
-            title: 'مفيش اشتراكات',
-            subtitle:
-                'لو لقينا خدمة بتتخصم كل شهر هنسألك لو دي اشتراك. مش هنحسب حاجة غير اللي تأكدها.',
-          );
-        }
-        Widget title(String t) => Padding(
-              padding: const EdgeInsets.fromLTRB(6, 8, 6, 8),
-              child: Text(t,
-                  style: TextStyle(fontSize: 13, color: AppColors.textMuted)),
-            );
-        return ListView(
-          padding: const EdgeInsets.fromLTRB(16, 8, 16, 32),
+        final subs = st.subsSorted;
+        final now = DateTime.now();
+        return Stack(
           children: [
-            if (st.subsOk.isNotEmpty) ...[
-              title('اشتراكات أكدتها'),
-              for (final s in live)
-                _SubRow(
-                  name: s.name,
-                  amount: s.amount,
-                  sub: 'الخصم الجاي تقريبا: ${dayLabel(s.next)}',
-                  onRemove: () => st.dismissSub(s.key),
-                ),
-              for (final e in st.subsOk.entries)
-                if (!liveKeys.contains(e.key))
-                  _SubRow(
-                    name: (e.value['n'] ?? '').toString(),
-                    amount: (e.value['a'] as num?)?.toDouble() ?? 0,
-                    sub: 'مفيش خصم جديد ظاهر (مش محسوب)',
-                    onRemove: () => st.dismissSub(e.key),
-                  ),
-            ],
-            if (cands.isNotEmpty) ...[
-              title('ممكن تكون اشتراكات'),
-              for (final s in cands)
-                Container(
-                  margin: const EdgeInsets.only(bottom: 10),
-                  padding: const EdgeInsets.all(14),
-                  decoration: BoxDecoration(
-                    borderRadius: BorderRadius.circular(22),
-                    border: Border.all(color: AppColors.line),
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
+            subs.isEmpty
+                ? const EmptyState(
+                    icon: Icons.repeat_rounded,
+                    title: 'مفيش اشتراكات',
+                    subtitle:
+                        'ضيف اشتراكاتك بنفسك (نتفلكس، نت، ...). المبلغ بيتحجز كل شهر لحد ما تدفعه.',
+                  )
+                : ListView(
+                    padding: const EdgeInsets.fromLTRB(16, 8, 16, 96),
                     children: [
-                      Text(s.name,
-                          style: TextStyle(
-                              fontWeight: FontWeight.w700,
-                              color: AppColors.textDark)),
-                      const SizedBox(height: 2),
-                      Text(
-                          'اتخصم ${money(s.amount)} ${curLabel()} في ${s.months} شهور ورا بعض',
-                          style: TextStyle(
-                              fontSize: 12.5, color: AppColors.textMuted)),
-                      const SizedBox(height: 10),
-                      Row(
-                        children: [
-                          Expanded(
-                            child: Text('هل ده اشتراك؟',
-                                style: TextStyle(color: AppColors.textDark)),
+                      for (final x in subs)
+                        Container(
+                          key: ValueKey('sub-${x.id}'),
+                          margin: const EdgeInsets.only(bottom: 10),
+                          padding: const EdgeInsets.all(14),
+                          decoration: BoxDecoration(
+                            borderRadius: BorderRadius.circular(22),
+                            border: Border.all(color: AppColors.line),
                           ),
-                          FilledButton(
-                            onPressed: () => st.confirmSub(s),
-                            style: FilledButton.styleFrom(
-                                padding: const EdgeInsets.symmetric(
-                                    horizontal: 18, vertical: 8)),
-                            child: const Text('أيوه'),
+                          child: Row(
+                            children: [
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(x.name,
+                                        style: TextStyle(
+                                            fontWeight: FontWeight.w700,
+                                            color: AppColors.textDark)),
+                                    const SizedBox(height: 2),
+                                    Text(
+                                        '${money(x.amount)} ${curLabel()} • يوم ${x.day} من كل شهر',
+                                        style: TextStyle(
+                                            fontSize: 12.5,
+                                            color: AppColors.textMuted)),
+                                    Text(
+                                        x.paidFor(now)
+                                            ? 'اتدفع الشهر ده'
+                                            : 'محجوز لحد ما تدفعه',
+                                        style: TextStyle(
+                                            fontSize: 12,
+                                            color: x.paidFor(now)
+                                                ? AppColors.primary
+                                                : AppColors.textMuted)),
+                                  ],
+                                ),
+                              ),
+                              if (!x.paidFor(now))
+                                TextButton(
+                                  onPressed: () => st.setSubPaid(x.id, true),
+                                  child: const Text('تم الدفع'),
+                                )
+                              else
+                                TextButton(
+                                  onPressed: () => st.setSubPaid(x.id, false),
+                                  child: const Text('تراجع'),
+                                ),
+                              IconButton(
+                                tooltip: 'تعديل',
+                                icon: const Icon(Icons.edit_outlined, size: 20),
+                                onPressed: () =>
+                                    showSubDialog(context, existing: x),
+                              ),
+                              IconButton(
+                                tooltip: 'حذف',
+                                icon: const Icon(Icons.delete_outline, size: 20),
+                                onPressed: () => _confirmDelete(context, x),
+                              ),
+                            ],
                           ),
-                          const SizedBox(width: 8),
-                          OutlinedButton(
-                            onPressed: () => st.dismissSub(s.key),
-                            child: const Text('تجاهل'),
-                          ),
-                        ],
-                      ),
+                        ),
                     ],
                   ),
-                ),
-            ],
-            const SizedBox(height: 6),
-            Text(
-                'الاشتراكات اللي مش مؤكدة مش بتتحسب في المتاح للصرف ومفيش لها تنبيهات.',
-                style: TextStyle(fontSize: 12, color: AppColors.textMuted)),
+            Positioned(
+              left: 16,
+              bottom: 16,
+              child: FloatingActionButton.extended(
+                heroTag: 'addSub',
+                onPressed: () => showSubDialog(context),
+                icon: const Icon(Icons.add),
+                label: const Text('اشتراك جديد'),
+              ),
+            ),
           ],
         );
       },
     );
   }
-}
 
-class _SubRow extends StatelessWidget {
-  final String name;
-  final double amount;
-  final String sub;
-  final VoidCallback onRemove;
-  const _SubRow(
-      {required this.name,
-      required this.amount,
-      required this.sub,
-      required this.onRemove});
-
-  @override
-  Widget build(BuildContext context) {
-    return Card(
-      margin: const EdgeInsets.only(bottom: 10),
-      child: ListTile(
-        leading: const Icon(Icons.repeat_rounded, color: AppColors.primary),
-        title: Text(name,
-            style: TextStyle(
-                fontWeight: FontWeight.w700, color: AppColors.textDark)),
-        subtitle: Text(sub,
-            style: TextStyle(fontSize: 12, color: AppColors.textMuted)),
-        trailing: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Text('${money(amount)} ${curLabel()}',
-                style: TextStyle(
-                    fontWeight: FontWeight.w800, color: AppColors.textDark)),
-            IconButton(
-              tooltip: 'مش اشتراك',
-              onPressed: onRemove,
-              icon: Icon(Icons.close_rounded,
-                  size: 18, color: AppColors.textMuted),
-            ),
-          ],
-        ),
+  Future<void> _confirmDelete(BuildContext context, ManualSub x) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: Text('حذف ${x.name}؟'),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(c, false),
+              child: const Text('إلغاء')),
+          FilledButton(
+              onPressed: () => Navigator.pop(c, true), child: const Text('حذف')),
+        ],
       ),
     );
+    if (ok == true) await AppState.I.removeSub(x.id);
   }
+}
+
+Future<void> showSubDialog(BuildContext context, {ManualSub? existing}) async {
+  final name = TextEditingController(text: existing?.name ?? '');
+  final amount = TextEditingController(
+      text: existing == null ? '' : existing.amount.toString());
+  final day = TextEditingController(text: '${existing?.day ?? 1}');
+  await showDialog<void>(
+    context: context,
+    builder: (c) => AlertDialog(
+      title: Text(existing == null ? 'اشتراك جديد' : 'تعديل الاشتراك'),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          TextField(
+              key: const ValueKey('subName'),
+              controller: name,
+              decoration: const InputDecoration(labelText: 'الاسم')),
+          TextField(
+              key: const ValueKey('subAmount'),
+              controller: amount,
+              keyboardType: const TextInputType.numberWithOptions(decimal: true),
+              decoration: const InputDecoration(labelText: 'المبلغ الشهري')),
+          TextField(
+              key: const ValueKey('subDay'),
+              controller: day,
+              keyboardType: TextInputType.number,
+              decoration:
+                  const InputDecoration(labelText: 'يوم الخصم من الشهر (1-31)')),
+        ],
+      ),
+      actions: [
+        TextButton(
+            onPressed: () => Navigator.pop(c), child: const Text('إلغاء')),
+        FilledButton(
+          key: const ValueKey('subSave'),
+          onPressed: () async {
+            final a = double.tryParse(amount.text.replaceAll(',', '.')) ?? 0;
+            final d = (int.tryParse(day.text) ?? 0);
+            if (name.text.trim().isEmpty || a <= 0 || d < 1 || d > 31) return;
+            if (existing == null) {
+              await AppState.I.addSub(name.text, a, d);
+            } else {
+              await AppState.I
+                  .editSub(existing.id, name: name.text.trim(), amount: a, day: d);
+            }
+            if (c.mounted) Navigator.pop(c);
+          },
+          child: const Text('حفظ'),
+        ),
+      ],
+    ),
+  );
 }
 
 class _InstallmentCard extends StatelessWidget {

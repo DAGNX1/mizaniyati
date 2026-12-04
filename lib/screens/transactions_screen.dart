@@ -123,20 +123,20 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
             ),
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 20),
-              child: Row(
+              child: Wrap(
+                spacing: 8,
+                runSpacing: 6,
                 children: [
                   _FilterChip(
                     label: 'الكل',
                     selected: _filter == 'all',
                     onTap: () => setState(() => _filter = 'all'),
                   ),
-                  const SizedBox(width: 8),
                   _FilterChip(
                     label: 'مصاريف ${money(expense)}',
                     selected: _filter == 'expense',
                     onTap: () => setState(() => _filter = 'expense'),
                   ),
-                  const SizedBox(width: 8),
                   _FilterChip(
                     label: 'دخل ${money(income)}',
                     selected: _filter == 'income',

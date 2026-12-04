@@ -26,7 +26,7 @@ class IntlScreen extends StatelessWidget {
             return const EmptyState(
               icon: Icons.flight_takeoff_rounded,
               title: 'مفيش حوالات دولية',
-              subtitle: 'الحوالات اللي بتبعتها بره بتظهر هنا ومش بتتحسب في المصاريف',
+              subtitle: 'الحوالات اللي بتبعتها بره بتظهر هنا، مش بتتحسب في المصاريف، وبتتخصم من الادخار الرئيسي',
             );
           }
           return ListView(
@@ -48,7 +48,7 @@ class IntlScreen extends StatelessWidget {
                               fontWeight: FontWeight.w800,
                               color: AppColors.textDark)),
                       const SizedBox(height: 6),
-                      Text('مش محسوبة في المصاريف والتقارير',
+                      Text('مش محسوبة في المصاريف والتقارير • بتتخصم من الادخار الرئيسي',
                           style: TextStyle(
                               fontSize: 12, color: AppColors.textMuted)),
                     ],

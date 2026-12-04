@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
+import '../services/manual_subs.dart';
 import 'package:flutter/services.dart';
 
 import 'package:sqflite/sqflite.dart' show ConflictAlgorithm;
@@ -9,7 +10,9 @@ import 'package:sqflite/sqflite.dart' show ConflictAlgorithm;
 import '../db/app_db.dart';
 import '../models/models.dart';
 import '../services/insights.dart';
+import '../services/notif_center.dart';
 import '../services/installment_schedule.dart';
+import '../services/installment_match.dart';
 import '../services/notification_service.dart';
 import '../utils.dart';
 import '../services/sms_parser.dart';
@@ -23,7 +26,7 @@ class AppState extends ChangeNotifier {
     addListener(_onChanged);
   }
   static final AppState I = AppState._();
-  static const appVersion = 'v1.4.0';
+  static const appVersion = 'v1.5.1';
 
   List<Txn> txns = [];
   List<Installment> installments = [];
@@ -48,16 +51,124 @@ class AppState extends ChangeNotifier {
   List<Map<String, dynamic>> adjLog = [];
   bool hideBalance = false;
 
+  // ---- in-app notifications ------------------------------------------
+  List<AppNotification> notifs = [];
+  Map<String, bool> notifOn = {}; // NType.key -> switch
+  int quietFrom = 23, quietTo = 7;
+  double lowBalanceLimit = 100;
+  bool lowBalanceAlerted = false;
+
+  bool typeOn(NType t) => notifOn[t.key] ?? t.defaultOn;
+  int get unreadCount => notifs.where((n) => !n.read).length;
+
+  Future<void> setTypeOn(NType t, bool on) async {
+    notifOn[t.key] = on;
+    await _setKv('notifOn', jsonEncode(notifOn));
+    notifyListeners();
+  }
+
+  Future<void> setQuiet(int from, int to) async {
+    quietFrom = from;
+    quietTo = to;
+    await _setKv('quietFrom', '$from');
+    await _setKv('quietTo', '$to');
+    notifyListeners();
+  }
+
+  Future<void> setLowLimit(double v) async {
+    lowBalanceLimit = v < 0 ? 0 : v;
+    lowBalanceAlerted = false;
+    await _setKv('lowLimit', '$lowBalanceLimit');
+    notifyListeners();
+  }
+
+  Future<void> _saveNotifs() async {
+    if (notifs.length > 300) notifs = notifs.sublist(0, 300);
+    await _setKv('notifs', jsonEncode([for (final n in notifs) n.toJson()]));
+  }
+
+  /// Adds one entry to the notification list and shows the phone
+  /// notification (silent during quiet hours). Nothing happens when the
+  /// user switched this type off.
+  Future<void> pushNotification(NType type, String title, String body,
+      {String route = 'home', DateTime? at, bool show = true}) async {
+    if (!typeOn(type)) return;
+    final when = at ?? DateTime.now();
+    final n = AppNotification(
+      id: '${when.microsecondsSinceEpoch}${type.key}${notifs.length}',
+      type: type.key,
+      title: title,
+      body: body,
+      ts: when.millisecondsSinceEpoch,
+      route: route,
+    );
+    notifs.insert(0, n);
+    await _saveNotifs();
+    notifyListeners();
+    if (show) {
+      await NotificationService.I.showApp(
+        id: n.id.hashCode & 0x3fffffff,
+        title: title,
+        body: body,
+        route: route,
+        silent: isQuietHour(DateTime.now(), fromHour: quietFrom, toHour: quietTo),
+      );
+    }
+  }
+
+  Future<void> markNotifRead(String id) async {
+    final i = notifs.indexWhere((n) => n.id == id);
+    if (i < 0 || notifs[i].read) return;
+    notifs[i] = notifs[i].markRead();
+    notifyListeners();
+    await _saveNotifs();
+  }
+
+  Future<void> markAllNotifsRead() async {
+    notifs = [for (final n in notifs) n.markRead()];
+    await _saveNotifs();
+    notifyListeners();
+  }
+
+  Future<void> clearNotifs() async {
+    notifs = [];
+    await _saveNotifs();
+    notifyListeners();
+  }
+
+  /// One alert when the money available to spend drops under the limit, and
+  /// it re-arms once the balance is back above it.
+  Future<void> checkLowBalance() async {
+    if (!_ready || lowBalanceLimit <= 0) return;
+    final v = availableToSpend;
+    if (v < lowBalanceLimit) {
+      if (lowBalanceAlerted) return;
+      lowBalanceAlerted = true;
+      await _setKv('lowAlerted', '1');
+      await pushNotification(
+          NType.lowBalance,
+          'المتاح للصرف ${money(v)} ${curLabel()}',
+          'أقل من ${money(lowBalanceLimit)} ${curLabel()}',
+          route: 'home');
+    } else if (lowBalanceAlerted) {
+      lowBalanceAlerted = false;
+      await _setKv('lowAlerted', '0');
+    }
+  }
+
   // Subscriptions: detected ones are only suggestions. Nothing is reserved
   // or alerted until the user confirms it. key -> {n: name, a: amount}.
-  Map<String, Map<String, dynamic>> subsOk = {};
-  Set<String> subsNo = {};
+  List<ManualSub> mySubs = [];
 
   // Installment reminders (all controlled from the settings screen).
   ReminderSettings reminder = const ReminderSettings();
 
   /// Set by a tapped notification: the main shell opens this destination.
   final ValueNotifier<int?> tabRequest = ValueNotifier<int?>(null);
+
+  /// Set by a tapped notification or notification-list row: where to go
+  /// (see AppNotification.route). The main shell handles it.
+  final ValueNotifier<String?> routeRequest = ValueNotifier<String?>(null);
 
   /// Asks for the notification permission the first time only.
   Future<void> askNotificationPermissionOnce() async {
@@ -86,6 +197,18 @@ class AppState extends ChangeNotifier {
     _remTimer = Timer(const Duration(milliseconds: 700), syncReminders);
   }
 
+  /// Things that depend on the date: monthly goal transfers, the
+  /// low-balance alert. Safe to call often (app start, resume).
+  Future<void> runDailyChecks() async {
+    if (!_ready) return;
+    try {
+      await runGoalAutoTransfers();
+      await _autoPaySubs();
+      await _notifySubsDue();
+      await checkLowBalance();
+    } catch (_) {}
+  }
+
   /// Re-creates the phone notifications from the current data.
   Future<void> syncReminders() async {
     await NotificationService.I.sync(
@@ -93,8 +216,57 @@ class AppState extends ChangeNotifier {
       installments: installments,
       payments: payments,
       txns: txns,
+      weekOn: typeOn(NType.instWeek),
+      dueOn: typeOn(NType.instDue),
+      lateOn: typeOn(NType.instLate),
+      quietFrom: quietFrom,
+      quietTo: quietTo,
     );
+    await _logPassedReminders();
     await _notifyNewPayments();
+  }
+
+  /// The phone shows installment reminders by itself at their time. Here
+  /// the ones whose time has passed (last 7 days) are written once to the
+  /// in-app notification list, so the list has everything that was sent.
+  Future<void> _logPassedReminders() async {
+    if (!reminder.on) return;
+    final now = DateTime.now();
+    final logged = _decodeList(kvAll['loggedRem']).map((e) => '${e['k']}').toSet();
+    final fresh = <String>[];
+    final cur = curLabel();
+    for (final inst in installments) {
+      final nd = nextDueFor(inst, payments, txns);
+      if (nd == null || inst.id == null) continue;
+      var name = inst.name.trim();
+      if (name.endsWith('(قسط)')) name = name.substring(0, name.length - 5).trim();
+      final amount = '${money(inst.monthlyAmount)} $cur';
+      final d = '${nd.date.day}/${nd.date.month}';
+      final events = <(NType, DateTime, String, String)>[
+        if (reminder.daysBefore > 0)
+          (NType.instWeek, nd.date.subtract(Duration(days: reminder.daysBefore)),
+              'قسط $name قرّب', '$amount يوم $d'),
+        if (reminder.dueDay)
+          (NType.instDue, nd.date, 'قسط $name النهاردة', amount),
+        for (var k = 1; k <= 3; k++)
+          (NType.instLate, nd.date.add(Duration(days: k)), 'قسط $name متأخر',
+              '$amount من $d'),
+      ];
+      for (final e in events) {
+        final at = DateTime(e.$2.year, e.$2.month, e.$2.day, reminder.hour, reminder.minute);
+        if (at.isAfter(now) || now.difference(at).inDays > 7) continue;
+        final key = '${inst.id}:${e.$1.key}:${at.millisecondsSinceEpoch}';
+        if (logged.contains(key)) continue;
+        fresh.add(key);
+        await pushNotification(e.$1, e.$3, e.$4,
+            route: 'inst:${inst.id}', at: at, show: false);
+      }
+    }
+    if (fresh.isNotEmpty) {
+      final all = [...logged, ...fresh];
+      await _setKv('loggedRem',
+          jsonEncode([for (final k in all.skip(all.length > 400 ? all.length - 400 : 0)) {'k': k}]));
+    }
   }
 
   /// A payment found in a bank message gets one "recorded" notification.
@@ -111,8 +283,14 @@ class AppState extends ChangeNotifier {
       if (DateTime.now().difference(p.paidAt).inDays > 2) continue;
       final i = installments.where((e) => e.id == p.installmentId);
       if (i.isEmpty) continue;
-      await NotificationService.I.showPaymentRecorded(
-          i.first, p.amount, nextDueFor(i.first, payments, txns));
+      final nx = nextDueFor(i.first, payments, txns);
+      var nm = i.first.name.trim();
+      if (nm.endsWith('(قسط)')) nm = nm.substring(0, nm.length - 5).trim();
+      await pushNotification(
+          NType.instLinked,
+          'اتسجلت دفعة ${nm.isEmpty ? 'قسط' : nm}: ${money(p.amount)} ${curLabel()}',
+          nx == null ? 'خلصت الأقساط!' : 'القسط الجاي يوم ${nx.date.day}/${nx.date.month}',
+          route: 'inst:${i.first.id}');
     }
     if (first || fresh.isNotEmpty) {
       final all = [...seen, ...fresh];
@@ -145,6 +323,10 @@ class AppState extends ChangeNotifier {
         .toList();
     payments = (await d.query('installment_payments'))
         .map(InstallmentPayment.fromMap)
+        .toList();
+    await migrateMoneyModel(d);
+    txns = (await d.query('transactions', orderBy: 'date DESC, id DESC'))
+        .map(Txn.fromMap)
         .toList();
     await _loadKv();
     try {
@@ -255,11 +437,20 @@ class AppState extends ChangeNotifier {
     adjLog = _decodeList(kvAll['balAdjLog']).cast<Map<String, dynamic>>();
     handledKeys = _decodeList(kvAll['handled']).map((e) => e.toString()).toSet();
     hideBalance = kvAll['hideBal'] == '1';
-    subsOk = {
-      for (final e in _decodeMap(kvAll['subsOk']).entries)
-        if (e.value is Map) e.key: Map<String, dynamic>.from(e.value as Map)
+    notifs = _decodeList(kvAll['notifs']).map(AppNotification.fromJson).toList();
+    notifOn = {
+      for (final e in _decodeMap(kvAll['notifOn']).entries)
+        if (e.value is bool) e.key: e.value as bool
     };
-    subsNo = _decodeList(kvAll['subsNo']).map((e) => e.toString()).toSet();
+    quietFrom = (int.tryParse(kvAll['quietFrom'] ?? '') ?? 23).clamp(0, 23);
+    quietTo = (int.tryParse(kvAll['quietTo'] ?? '') ?? 7).clamp(0, 23);
+    lowBalanceLimit = double.tryParse(kvAll['lowLimit'] ?? '') ?? 100;
+    lowBalanceAlerted = kvAll['lowAlerted'] == '1';
+    intlCutover = int.tryParse(kvAll['intlCutover'] ?? '') ?? 0;
+    mySubs = [
+      for (final e in _decodeList(kvAll['mySubs']))
+        if (ManualSub.fromJson(e) != null) ManualSub.fromJson(e)!
+    ];
     reminder = ReminderSettings(
       on: kvAll['remOn'] != '0',
       daysBefore: (int.tryParse(kvAll['remDays'] ?? '') ?? 7).clamp(0, 60),
@@ -357,12 +548,12 @@ class AppState extends ChangeNotifier {
     await saveGoals();
   }
 
-  /// Money currently inside a goal: the goal transfers (type 'goal')
-  /// are signed from the available balance, so saved = -sum.
+  /// Money currently inside a goal: goal moves are signed from the main
+  /// savings (negative = into the goal), so saved = -sum.
   double savedOf(String goalId) {
     var v = 0.0;
     for (final t in txns) {
-      if (t.isGoalMove && t.goalId == goalId) v -= t.amount;
+      if (t.type == 'goal' && t.goalId == goalId) v -= t.amount;
     }
     return v;
   }
@@ -375,12 +566,63 @@ class AppState extends ChangeNotifier {
     return v;
   }
 
-  /// Moves money between the available balance and a goal.
-  /// delta > 0: into the goal (available goes down). delta < 0: back out.
+  /// Date from which international transfers are paid from the main savings
+  /// (older ones already reduced the general account and stay that way).
+  int intlCutover = 0;
+
+  bool intlFromSavings(Txn t) =>
+      t.isIntl && t.date.millisecondsSinceEpoch >= intlCutover;
+
+  /// The general account: income - expenses, plus signed balance
+  /// adjustments and signed moves to/from the main savings. Transfers
+  /// between the user's own bank accounts never affect it, and neither do
+  /// international transfers sent after the savings model started.
+  double get generalBalance => txns.fold(0.0, (s, t) {
+        if (t.isTransfer || t.type == 'goal') return s;
+        if (intlFromSavings(t)) return s;
+        if (t.isExpense) return s - t.amount;
+        return s + t.amount; // income, adjustment, save
+      });
+
+  /// Main savings: what was moved in from the general account, minus what is
+  /// parked in goals, minus international transfers. May go negative when an
+  /// international transfer is bigger than the savings (shown in red).
+  double get mainSavings => txns.fold(0.0, (s, t) {
+        if (t.type == 'save') return s - t.amount;
+        if (t.type == 'goal') return s + t.amount;
+        if (intlFromSavings(t)) return s - t.amount;
+        return s;
+      });
+
+  /// Everything saved: main savings + goals.
+  double get savingsTotal => mainSavings + goalsTotal;
+
+  /// General account -> main savings (delta > 0) or back (delta < 0).
+  /// Returns null on success or an Arabic error message.
+  Future<String?> moveSavings(double delta) async {
+    if (delta.abs() < 0.005) return 'اكتب مبلغ أكبر من صفر';
+    if (delta > 0 && delta > availableToSpend + 0.005) {
+      return 'المبلغ أكبر من المتاح للصرف (${money(availableToSpend)})';
+    }
+    if (delta < 0 && -delta > mainSavings + 0.005) {
+      return 'المبلغ أكبر من الادخار الرئيسي (${money(mainSavings)})';
+    }
+    await addTxn(Txn(
+      title: delta > 0 ? 'تحويل للادخار' : 'سحب من الادخار',
+      amount: -delta,
+      type: 'save',
+      category: 'ادخار',
+      date: DateTime.now(),
+    ));
+    return null;
+  }
+
+  /// Moves money between the main savings and a goal.
+  /// delta > 0: into the goal (main savings goes down). delta < 0: back out.
   Future<bool> contributeGoal(String id, double delta) async {
     final i = goals.indexWhere((g) => g.id == id);
-    if (i < 0 || delta == 0) return false;
-    if (delta > 0 && delta > availableBalance + 0.005) return false;
+    if (i < 0 || delta.abs() < 0.005) return false;
+    if (delta > 0 && delta > mainSavings + 0.005) return false;
     final cur = savedOf(id);
     if (delta < 0 && -delta > cur + 0.005) return false;
     final g = goals[i];
@@ -390,11 +632,43 @@ class AppState extends ChangeNotifier {
       type: 'goal',
       category: 'ادخار',
       date: DateTime.now(),
+      goalId: id,
     ));
     goals[i] = g.copyWith(saved: cur + delta);
     await saveGoals();
-    notifyListeners();
+    await _goalMilestones(id);
     return true;
+  }
+
+  /// Edits name and target. If the new target is below the money inside, the
+  /// extra goes back to the main savings. Works for completed goals too.
+  Future<void> editGoal(String id, {String? name, double? target}) async {
+    final i = goals.indexWhere((g) => g.id == id);
+    if (i < 0) return;
+    var g = goals[i];
+    if (target != null && target > 0) {
+      final saved = savedOf(id);
+      if (saved > target + 0.005) {
+        await addTxn(Txn(
+          title: 'إرجاع الزيادة من هدف: ${g.name}',
+          amount: saved - target,
+          type: 'goal',
+          category: 'ادخار',
+          date: DateTime.now(),
+          goalId: id,
+        ));
+      }
+      g = g.copyWith(
+          target: target,
+          // a raised target re-opens a completed goal
+          status: target > savedOf(id) + 0.005 ? 'active' : g.status,
+          half: false,
+          threeQ: false);
+    }
+    if (name != null && name.trim().isNotEmpty) g = g.copyWith(name: name.trim());
+    goals[i] = g;
+    await saveGoals();
+    await _goalMilestones(id);
   }
 
   Future<void> removeGoal(String id) async {
@@ -403,7 +677,7 @@ class AppState extends ChangeNotifier {
     final g = goals[i];
     final saved = savedOf(id);
     if (saved > 0.005) {
-      // The goal's money goes back to the available balance.
+      // The goal's money goes back to the main savings.
       await addTxn(Txn(
         title: 'إرجاع من هدف: ${g.name}',
         amount: saved,
@@ -415,6 +689,103 @@ class AppState extends ChangeNotifier {
     }
     goals.removeWhere((e) => e.id == id);
     await saveGoals();
+  }
+
+  /// A completed goal: "withdraw" sends the money back to the main savings
+  /// and closes the goal; "keep" leaves the money inside.
+  Future<void> completeGoal(String id, {required bool withdraw}) async {
+    final i = goals.indexWhere((g) => g.id == id);
+    if (i < 0) return;
+    final g = goals[i];
+    if (withdraw) {
+      final saved = savedOf(id);
+      if (saved > 0.005) {
+        await addTxn(Txn(
+          title: 'سحب من هدف مكتمل: ${g.name}',
+          amount: saved,
+          type: 'goal',
+          category: 'ادخار',
+          date: DateTime.now(),
+          goalId: id,
+        ));
+      }
+    }
+    goals[i] = g.copyWith(status: withdraw ? 'done' : 'kept');
+    await saveGoals();
+  }
+
+  Future<void> setGoalAuto(String id,
+      {required bool on, double amount = 0, int day = 1}) async {
+    final i = goals.indexWhere((g) => g.id == id);
+    if (i < 0) return;
+    goals[i] = goals[i].copyWith(
+        autoOn: on && amount > 0,
+        autoAmount: amount,
+        autoDay: day.clamp(1, 28));
+    await saveGoals();
+  }
+
+  /// Runs the monthly automatic goal transfers that are due. Safe to call
+  /// often: each goal transfers at most once per month; when the main
+  /// savings are not enough, one alert per month is raised and the transfer
+  /// is retried on later calls (after the user moves money in).
+  Future<void> runGoalAutoTransfers([DateTime? at]) async {
+    final now = at ?? DateTime.now();
+    final mk = monthKeyOf(now);
+    for (var i = 0; i < goals.length; i++) {
+      final g = goals[i];
+      if (!g.autoOn || g.autoAmount <= 0 || g.status != 'active') continue;
+      if (g.lastAutoMonth == mk || now.day < g.autoDay) continue;
+      final remaining = g.target - savedOf(g.id);
+      if (remaining <= 0.005) continue;
+      final amount = g.autoAmount < remaining ? g.autoAmount : remaining;
+      if (mainSavings + 0.005 >= amount) {
+        final before = goals.length;
+        await contributeGoal(g.id, amount);
+        final j = goals.indexWhere((e) => e.id == g.id);
+        if (j >= 0 && goals.length == before) {
+          goals[j] = goals[j].copyWith(lastAutoMonth: mk);
+          await saveGoals();
+        }
+        await pushNotification(NType.goalAuto,
+            'اتحول ${money(amount)} ${curLabel()} لهدف ${g.name}',
+            'من الادخار الرئيسي',
+            route: 'goals');
+      } else if (g.lastFailMonth != mk) {
+        goals[i] = g.copyWith(lastFailMonth: mk);
+        await saveGoals();
+        await pushNotification(
+            NType.goalAutoFail,
+            'التحويل التلقائي لهدف ${g.name} فشل',
+            'الادخار الرئيسي (${money(mainSavings)}) أقل من ${money(amount)} ${curLabel()}. حوّل من العام.',
+            route: 'savings');
+      }
+    }
+  }
+
+  Future<void> _goalMilestones(String id) async {
+    final i = goals.indexWhere((g) => g.id == id);
+    if (i < 0) return;
+    final g = goals[i];
+    if (g.target <= 0) return;
+    final pct = savedOf(id) / g.target;
+    if (pct >= 1 - 1e-9 && g.status == 'active') {
+      await pushNotification(NType.goalDone, 'هدف ${g.name} اكتمل',
+          'اسحب الفلوس أو سيبها.',
+          route: 'goals');
+      return;
+    }
+    if (pct >= 0.75 && !g.threeQ) {
+      goals[i] = g.copyWith(threeQ: true, half: true);
+      await saveGoals();
+      await pushNotification(NType.goalMilestone, 'هدف ${g.name} وصل 75%', '',
+          route: 'goals');
+    } else if (pct >= 0.5 && !g.half && pct < 0.75) {
+      goals[i] = g.copyWith(half: true);
+      await saveGoals();
+      await pushNotification(NType.goalMilestone, 'هدف ${g.name} وصل 50%', '',
+          route: 'goals');
+    }
   }
 
   // ---- learning -------------------------------------------------------
@@ -463,7 +834,29 @@ class AppState extends ChangeNotifier {
     }
   }
 
+  /// Imports only the newest messages (used when a message just arrived).
+  /// Same import code as the full scan, so keys and de-duplication match.
+  Future<int> scanRecent() async {
+    if (!_ready || userName.isEmpty) return 0;
+    if (!await _sms.checkPermission()) return 0;
+    final inbox = await _sms.getInbox(maxCount: 60, sinceDays: 3);
+    return importFromSms(inbox);
+  }
+
+  /// Asks once for the permission that allows instant notices, for users
+  /// who already allowed reading messages before it existed.
+  Future<void> ensureReceivePermission() async {
+    try {
+      if (kvAll['recvAsked'] == '1' || userName.isEmpty) return;
+      if (!await _sms.checkPermission()) return;
+      if (await _sms.checkReceive()) return;
+      await _setKv('recvAsked', '1');
+      await _sms.requestPermission();
+    } catch (_) {}
+  }
+
   Future<int> importFromSms(List<SmsMessage> inbox) async {
+    _batchNew.clear();
     final all = inbox.length > 150
         ? await compute(_parseAll, (inbox, currency))
         : _parseAll((inbox, currency));
@@ -487,7 +880,18 @@ class AppState extends ChangeNotifier {
       final isOwn = ownKeys.contains(p.sms.key);
       final cat = isOwn ? 'بين حساباتي' : categoryFor(p);
       if (!isOwn && isPurchaseConfirmation(p)) {
-        newAsk.add(p);
+        if (mentionsBnpl(p)) {
+          // Tabby / Tamara: it is always an installment, no question.
+          await answerPurchase(p, installment: true);
+          await pushNotification(
+              NType.instNew,
+              'اتسجل قسط جديد: ${(p.merchant ?? '').trim().isEmpty ? 'شراء بالقسط' : p.merchant}',
+              '${money(p.amount!)} ${curLabel()} على 4 دفعات',
+              route: 'installments',
+              show: _isRecent(p.sms.date));
+        } else {
+          newAsk.add(p);
+        }
         continue;
       }
       if (!isOwn && p.isExpense == true && cat == null) {
@@ -504,8 +908,62 @@ class AppState extends ChangeNotifier {
         '${newPending.isEmpty ? '' : '، و${newPending.length} محتاجة تصنيف'}'
         '${newAsk.isEmpty ? '' : '، و${newAsk.length} محتاجة تحدد كاش ولا قسط'}';
     notifyListeners();
+    await _autoPaySubs();
+    await _notifyBatch(newPending);
     return added;
   }
+
+  /// One notification per new operation, or a single grouped one when a
+  /// scan brought several of the same kind. The very first scan (history)
+  /// and old messages never notify.
+  Future<void> _notifyBatch(List<ParsedSms> unknown) async {
+    final batch = List<Txn>.from(_batchNew);
+    _batchNew.clear();
+    if (kvAll['scanDone'] != '1') {
+      await _setKv('scanDone', '1');
+      return;
+    }
+    final fresh = batch.where((t) => _isRecent(t.date)).toList();
+    Future<void> group(List<Txn> l, NType type, String one, String many,
+        String manyRoute) async {
+      if (l.isEmpty) return;
+      final total = l.fold(0.0, (a, t) => a + t.amount);
+      if (l.length == 1) {
+        final t = l.first;
+        await pushNotification(type, one.replaceAll('{a}', '${money(t.amount)} ${curLabel()}').replaceAll('{t}', t.title),
+            t.category, route: 'txn:${t.id}');
+      } else {
+        await pushNotification(
+            type,
+            '${l.length} $many',
+            'بإجمالي ${money(total)} ${curLabel()}',
+            route: manyRoute);
+      }
+    }
+    await group([for (final t in fresh) if (t.type == 'expense' && !t.isIntl) t],
+        NType.expense, 'صرفت {a} في {t}', 'عمليات صرف جديدة', 'expenses');
+    await group([for (final t in fresh) if (t.type == 'income') t],
+        NType.income, 'دخل {a}', 'عمليات دخل جديدة', 'expenses');
+    await group([for (final t in fresh) if (t.type == 'transfer') t],
+        NType.ownTransfer, 'تحويل بين حساباتك {a}', 'تحويلات بين حساباتك', 'expenses');
+    await group([for (final t in fresh) if (t.isIntl) t],
+        NType.intl, 'حوالة دولية {a}', 'حوالات دولية', 'intl');
+    final unk = unknown.where((e) => _isRecent(e.sms.date)).toList();
+    if (unk.isNotEmpty) {
+      await pushNotification(
+          NType.unknownCat,
+          unk.length == 1
+              ? 'عملية ${money(unk.first.amount ?? 0)} ${curLabel()} محتاجة تصنيف'
+              : '${unk.length} عمليات محتاجة تصنيف',
+          unk.length == 1 ? (unk.first.merchant ?? '') : '',
+          route: 'pending');
+    }
+    await checkLowBalance();
+  }
+
+  final List<Txn> _batchNew = [];
+
+  bool _isRecent(DateTime d) => DateTime.now().difference(d).inHours < 48;
 
   Future<bool> _insertParsed(dynamic d, ParsedSms p, String? cat,
       {bool own = false, bool skipInstallment = false}) async {
@@ -528,7 +986,9 @@ class AppState extends ChangeNotifier {
     );
     try {
       final id = await d.insert('transactions', txn.toMap()) as int;
-      txns.add(txn.copyWith(id: id));
+      final saved = txn.copyWith(id: id);
+      txns.add(saved);
+      _batchNew.add(saved);
     } catch (_) {
       return false;
     }
@@ -615,6 +1075,19 @@ class AppState extends ChangeNotifier {
   // ---- automatic daily backup ----------------------------------------
 
   static const _native = MethodChannel('mizaniyati/native');
+
+  /// Keeps the last 2 backups: files 1 and 2 are written in turn, so the
+  /// previous good copy is never touched while a new one is being written.
+  Future<String> saveBackupRotating() async {
+    final json = await exportBackup();
+    final next = (kvAll['backupSlot'] == '1') ? 2 : 1;
+    final name = 'mizaniyati-backup-$next.json';
+    await _native.invokeMethod<String>(
+        'saveBackup', {'name': name, 'content': json, 'overwrite': true});
+    await _setKv('backupSlot', '$next');
+    return name;
+  }
+
   bool _autoBusy = false;
   String get lastAutoBackup => kvAll['lastAutoBackup'] ?? '';
 
@@ -630,17 +1103,18 @@ class AppState extends ChangeNotifier {
     }
     _autoBusy = true;
     try {
-      final json = await exportBackup();
-      await _native.invokeMethod<String>('saveBackup', {
-        'name': 'mizaniyati-backup.json',
-        'content': json,
-        'overwrite': true,
-      });
+      await saveBackupRotating();
       await _setKv('lastAutoBackupDay', today);
       await _setKv('lastAutoBackup', '$today ${p(now.hour)}:${p(now.minute)}');
       notifyListeners();
     } catch (_) {
-      // Retry on the next app open.
+      // Retry on the next app open; tell the user once per day.
+      if (kvAll['backupFailDay'] != today) {
+        await _setKv('backupFailDay', today);
+        await pushNotification(NType.backupFail, 'النسخة الاحتياطية فشلت',
+            'هحاول تاني لما تفتح التطبيق. ممكن تعمل نسخة يدوي من الإعدادات.',
+            route: 'settings');
+      }
     } finally {
       _autoBusy = false;
     }
@@ -757,53 +1231,90 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> _autoMarkInstallment(ParsedSms p, [String? cat]) async {
-    final mk = monthKeyOf(p.sms.date);
     // already linked to a plan (e.g. the first installment found together
     // with its purchase confirmation): nothing more to do.
     if (payments.any((e) => e.smsKey == p.sms.key)) return;
-    for (final inst in installments) {
-      if (inst.id == null) continue;
-      if (!inst.monthKeys().contains(mk)) continue;
-      if (isPaid(inst.id!, mk)) continue;
-      final confPlan = _isConfirmationPlan(inst);
-      // Tabby/Tamara may change the amount a little (fees): allow a few %.
-      final tol = confPlan
-          ? (mentionsBnpl(p)
-              ? (inst.monthlyAmount * 0.06 < 1 ? 1.0 : inst.monthlyAmount * 0.06)
-              : 0.03)
-          : 0.03;
-      final planMerchant = inst.name.endsWith('(قسط)')
-          ? inst.name.substring(0, inst.name.length - 5).trim()
-          : null;
-      if (smsMatchesInstallment(p, inst.keyword, inst.monthlyAmount,
-              loose: confPlan, tol: tol, planMerchant: planMerchant) ||
-          (confPlan &&
-              mentionsBnpl(p) &&
-              (p.amount! - inst.monthlyAmount).abs() <= tol)) {
-        await markPayment(inst.id!, mk, p.amount!,
-            source: 'sms', smsKey: p.sms.key, paidAt: p.sms.date);
-        // the real amount defines the installment from now on
-        if ((p.amount! - inst.monthlyAmount).abs() > 0.005) {
-          final d = await AppDb.instance.db;
-          final i = installments.indexWhere((e) => e.id == inst.id);
-          final upd = Installment(
-            id: inst.id,
-            name: inst.name,
-            totalAmount: p.amount! * inst.months,
-            monthlyAmount: p.amount!,
-            months: inst.months,
-            startDate: inst.startDate,
-            keyword: inst.keyword,
-          );
-          await d.update('installments', upd.toMap(),
-              where: 'id = ?', whereArgs: [inst.id]);
-          if (i >= 0) installments[i] = upd;
-          notifyListeners();
-        }
-        return;
+    final r = matchPayment(
+        p: p, plans: installments, payments: payments, txns: txns);
+    final best = r.best;
+    if (best != null) {
+      if (r.ambiguous) {
+        await _askWhichInstallment(p, r);
+      } else {
+        await _linkPayment(p, best);
       }
+      return;
     }
     await _autoCreateInstallment(p, cat);
+  }
+
+  /// Links a bank payment to the first unpaid month of [c]'s plan (early
+  /// payments included). The real amount becomes the plan's amount.
+  Future<void> _linkPayment(ParsedSms p, MatchCandidate c) async {
+    final inst = c.plan;
+    await markPayment(inst.id!, c.due.monthKey, p.amount!,
+        source: 'sms', smsKey: p.sms.key, paidAt: p.sms.date);
+    if ((p.amount! - inst.monthlyAmount).abs() > 0.005) {
+      final d = await AppDb.instance.db;
+      final i = installments.indexWhere((e) => e.id == inst.id);
+      final upd = Installment(
+        id: inst.id,
+        name: inst.name,
+        totalAmount: p.amount! * inst.months,
+        monthlyAmount: p.amount!,
+        months: inst.months,
+        startDate: inst.startDate,
+        keyword: inst.keyword,
+      );
+      await d.update('installments', upd.toMap(),
+          where: 'id = ?', whereArgs: [inst.id]);
+      if (i >= 0) installments[i] = upd;
+      notifyListeners();
+    }
+  }
+
+  // ---- payments that could belong to more than one plan ---------------
+
+  List<Map<String, dynamic>> get instAsks => _decodeList(kvAll['instAsks']);
+
+  Future<void> _askWhichInstallment(ParsedSms p, MatchResult r) async {
+    final asks = instAsks;
+    if (asks.any((e) => e['key'] == p.sms.key)) return;
+    asks.add({
+      'key': p.sms.key,
+      'ids': [for (final c in r.candidates.where((c) => c.signals.count == r.best!.signals.count)) c.plan.id],
+      'amount': p.amount,
+      'title': p.merchant ?? 'دفعة',
+      'ts': p.sms.date.millisecondsSinceEpoch,
+    });
+    await _setKv('instAsks', jsonEncode(asks));
+    notifyListeners();
+    await pushNotification(
+        NType.instAsk,
+        'دفعة ${money(p.amount!)} ${curLabel()} لأنهي قسط؟',
+        'اضغط واختار القسط',
+        route: 'instAsk');
+  }
+
+  /// The user chose which plan a payment belongs to.
+  Future<bool> answerInstallmentAsk(String smsKey, int planId) async {
+    final asks = instAsks;
+    final i = asks.indexWhere((e) => e['key'] == smsKey);
+    if (i < 0) return false;
+    final plan = installments.where((e) => e.id == planId);
+    if (plan.isEmpty) return false;
+    final t = txns.where((e) => e.smsKey == smsKey);
+    final amount = (asks[i]['amount'] as num?)?.toDouble() ?? (t.isEmpty ? 0 : t.first.amount);
+    final due = nextDueFor(plan.first, payments, txns);
+    if (due == null) return false;
+    await markPayment(planId, due.monthKey, amount,
+        source: 'sms',
+        smsKey: smsKey,
+        paidAt: t.isEmpty ? DateTime.now() : t.first.date);
+    asks.removeAt(i);
+    await _setKv('instAsks', jsonEncode(asks));
+    notifyListeners();
+    return true;
   }
 
   /// An installment payment with no matching plan: the plan is created in
@@ -886,13 +1397,11 @@ class AppState extends ChangeNotifier {
         txns: txns,
         installments: installments,
         payments: payments,
-        budgets: budgets,
         goals: [
           for (final g in goals) g.copyWith(saved: savedOf(g.id)),
         ],
         now: DateTime.now(),
         reminder: reminder,
-        confirmedSubs: subsOk.keys.toSet(),
       );
 
   Future<Txn> addTxn(Txn t) async {
@@ -1081,43 +1590,110 @@ class AppState extends ChangeNotifier {
       .map((e) => e.month)
       .toSet();
 
-  /// The spendable balance: income - expenses, plus signed balance
-  /// adjustments and signed goal transfers. Bank-to-bank transfers (type
-  /// 'transfer') never affect it.
-  double get availableBalance => txns.fold(
-      0.0,
-      (s, t) => s +
-          (t.isTransfer ? 0 : (t.isExpense ? -t.amount : t.amount)));
+  /// The general account (kept under its old name for the screens).
+  double get availableBalance => generalBalance;
 
-  /// Available balance + money parked in goals.
-  double get totalBalance => availableBalance + goalsTotal;
+  /// All the user's money in the app: general + main savings + goals.
+  double get totalBalance => generalBalance + savingsTotal;
 
-  Future<void> confirmSub(Subscription s) async {
-    subsOk[s.key] = {'n': s.name, 'a': s.amount};
-    subsNo.remove(s.key);
-    await _setKv('subsOk', jsonEncode(subsOk));
-    await _setKv('subsNo', jsonEncode(subsNo.toList()));
+  Future<void> _saveSubs() async {
+    await _setKv('mySubs', jsonEncode([for (final x in mySubs) x.toJson()]));
     notifyListeners();
   }
 
-  /// "Not a subscription" (or "I cancelled it"): never suggested again.
-  Future<void> dismissSub(String key) async {
-    subsOk.remove(key);
-    subsNo.add(key);
-    await _setKv('subsOk', jsonEncode(subsOk));
-    await _setKv('subsNo', jsonEncode(subsNo.toList()));
-    notifyListeners();
+  Future<void> addSub(String name, double amount, int day) async {
+    if (name.trim().isEmpty || amount <= 0) return;
+    mySubs = [
+      ...mySubs,
+      ManualSub(
+          id: DateTime.now().microsecondsSinceEpoch.toString(),
+          name: name.trim(),
+          amount: amount,
+          day: day.clamp(1, 31)),
+    ];
+    await _saveSubs();
   }
 
-  /// Detected recurring charges the user has not answered yet.
-  List<Subscription> get subCandidates => detectSubscriptions(txns, DateTime.now())
-      .where((s) => !subsOk.containsKey(s.key) && !subsNo.contains(s.key))
-      .toList();
+  Future<void> editSub(String id, {String? name, double? amount, int? day}) async {
+    mySubs = [
+      for (final x in mySubs)
+        x.id == id ? x.copyWith(name: name, amount: amount, day: day) : x
+    ];
+    await _saveSubs();
+  }
 
-  /// Confirmed subscriptions that are still being charged.
-  List<Subscription> get subsConfirmedLive => detectSubscriptions(txns, DateTime.now())
-      .where((s) => subsOk.containsKey(s.key))
-      .toList();
+  Future<void> removeSub(String id) async {
+    mySubs = mySubs.where((x) => x.id != id).toList();
+    await _saveSubs();
+  }
+
+  Future<void> setSubPaid(String id, bool paid, [DateTime? now]) async {
+    final n = now ?? DateTime.now();
+    mySubs = [
+      for (final x in mySubs)
+        x.id == id
+            ? x.copyWith(paidMonth: paid ? ManualSub.monthKey(n) : '')
+            : x
+    ];
+    await _saveSubs();
+  }
+
+  /// A subscription is marked paid by itself when an expense this month
+  /// carries its name (same merchant) with an amount within 5 of it.
+  Future<void> _autoPaySubs() async {
+    final n = DateTime.now();
+    var changed = false;
+    for (final x in mySubs) {
+      if (x.paidFor(n)) continue;
+      final k = merchantKey(x.name);
+      if (k.isEmpty) continue;
+      final hit = txns.any((t) =>
+          t.isExpense &&
+          t.date.year == n.year &&
+          t.date.month == n.month &&
+          merchantKey(t.title) == k &&
+          (t.amount - x.amount).abs() <= 5);
+      if (hit) {
+        mySubs = [
+          for (final y in mySubs)
+            y.id == x.id ? y.copyWith(paidMonth: ManualSub.monthKey(n)) : y
+        ];
+        changed = true;
+      }
+    }
+    if (changed) await _saveSubs();
+  }
+
+  /// Reminder in the app: subscription due in 3 days or less, once per month.
+  Future<void> _notifySubsDue() async {
+    final n = DateTime.now();
+    final today = DateTime(n.year, n.month, n.day);
+    for (final x in mySubs) {
+      if (x.paidFor(n)) continue;
+      final due = x.dueIn(n.year, n.month);
+      final left = due.difference(today).inDays;
+      if (left > 3) continue;
+      final key = 'subDue:${x.id}:${ManualSub.monthKey(n)}';
+      if (kvAll[key] == '1') continue;
+      kvAll[key] = '1';
+      await _setKv(key, '1');
+      final when = left == 0
+          ? 'النهاردة'
+          : left < 0
+              ? 'فات موعده'
+              : 'بعد $left يوم';
+      await pushNotification(NType.subDue, 'اشتراك ${x.name}: $when',
+          '${money(x.amount)} ${curLabel()}',
+          route: 'installments');
+    }
+  }
+
+  List<ManualSub> get subsSorted {
+    final n = DateTime.now();
+    final l = [...mySubs];
+    l.sort((a, b) => a.nextDue(n).compareTo(b.nextDue(n)));
+    return l;
+  }
 
   /// Unpaid installments due this month (or overdue): month by month.
   double reservedForInstallments([DateTime? now]) {
@@ -1134,10 +1710,9 @@ class AppState extends ChangeNotifier {
   /// Confirmed subscriptions whose next charge falls in this month.
   double reservedForSubs([DateTime? now]) {
     final n = now ?? DateTime.now();
-    final nextMonth = DateTime(n.year, n.month + 1, 1);
     var v = 0.0;
-    for (final s in subsConfirmedLive) {
-      if (s.next.isBefore(nextMonth)) v += s.amount;
+    for (final x in mySubs) {
+      if (!x.paidFor(n)) v += x.amount;
     }
     return v;
   }

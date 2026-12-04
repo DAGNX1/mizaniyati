@@ -1,7 +1,7 @@
 name: mizaniyati
 description: "ميزانيتي - تطبيق ميزانية شخصية"
 publish_to: 'none'
-version: 1.4.0+8
+version: 1.5.1+10
 
 environment:
   sdk: ^3.14.0
